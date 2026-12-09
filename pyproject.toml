@@ -1,0 +1,9 @@
+[tool.ruff]
+line-length = 140
+target-version = "py38"
+exclude = [".venv", "input_folder"]
+
+[tool.ruff.lint]
+# E9 = syntax errors, F = pyflakes (undefined names, unused imports, ...).
+# Deliberately narrow: the interactive UI code has long f-strings by design.
+select = ["E9", "F"]

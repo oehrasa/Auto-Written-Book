@@ -20,7 +20,7 @@ from rich.panel import Panel
 from rich.console import Console
 from rich.traceback import install
 install()
-from rich.progress import track, Progress
+from rich.progress import Progress
 from pathlib import Path
 import re
 import pdfplumber
