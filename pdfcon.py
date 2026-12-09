@@ -31,6 +31,11 @@ input_folder = SCRIPT_DIR / "input_folder"
 list_of_item = []
 ENABLE_DECODING = False  # set True to enable auto-decoding or False & will skips decoding
 
+# Titles end up as folder names and as Minecraft book titles, which are
+# capped at 32 characters. Keep a shorter budget so "Base V12P" still fits.
+MAX_BASE_NAME = 22
+SAVED_LIST_PATH = SCRIPT_DIR / "Saved_list.txt"
+
 # --- Remote library (GitHub Pages) settings ---------------------------------
 # The converter script lives in its own repo (Auto-Written-Book). The .txt
 # output + index.json get written into a SEPARATE local clone of the
@@ -97,7 +102,7 @@ def auto_detect_shift(text, sample_size=200):
     return best_shift
 
 def read_to_file():
-    saved_list = Path("Saved_list.txt")
+    saved_list = SAVED_LIST_PATH
     try:
         with saved_list.open("r", encoding="utf-8") as file:
             console.log("[#f7f5ba]List is successfully loaded from[/#f7f5ba] [underline #524997]Saved_list[/underline #524997].[#f5e0dc]txt[/#f5e0dc]")
@@ -123,12 +128,12 @@ def get_base_name(pdf_files=None):
         print()
 
     while True:
-        base_name = console.input(f"[bold][#C0392B]En[/#C0392B][#b87c5a]ter[/#b87c5a] [bright_black]the[/bright_black] [#a5479b]book[/#a5479b] [#d6d6d6]title for the PDFs listed above[/#d6d6d6][/bold] ([#74c7ecD]22[/#74c7ecD] [italic][#FF006E]characters[/#FF006E][/italic] [bold][#f38ba8]max[/#f38ba8][/bold]): ").strip()
+        base_name = console.input(f"[bold][#C0392B]En[/#C0392B][#b87c5a]ter[/#b87c5a] [bright_black]the[/bright_black] [#a5479b]book[/#a5479b] [#d6d6d6]title for the PDFs listed above[/#d6d6d6][/bold] ([#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [italic][#FF006E]characters[/#FF006E][/italic] [bold][#f38ba8]max[/#f38ba8][/bold]): ").strip()
         if not base_name:
             console.log("[italic red]Error: name cannot be[/italic red] [dim bright_black]empty[/dim bright_black]")
             continue
-        if len(base_name) > 22:
-            console.log("[bold bright_red]Error: name should not be more than[/bold bright_red] [#74c7ecD]22[/#74c7ecD] [underline #eba0ac]characters[/underline #eba0ac]")
+        if len(base_name) > MAX_BASE_NAME:
+            console.log(f"[bold bright_red]Error: name should not be more than[/bold bright_red] [#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [underline #eba0ac]characters[/underline #eba0ac]")
             continue
         return base_name
 
@@ -144,25 +149,33 @@ def preview_structure(groups, base_names):
     print("[#ffec9d]======= BOTTOM PREVIEW ======[/#ffec9d]\n")
 
 def is_text_broken(text):
-    """Check if extracted text has spacing issues."""
+    """Check if extracted text has spacing issues.
+
+    Deliberately only looks at the space-to-word ratio. An earlier
+    camelCase heuristic ([a-z][A-Z][a-z]) flagged perfectly normal text
+    containing names like iPhone, eBay or McDonald's, which then sent
+    every such page through the slower word-reconstruction path.
+    """
     if not text or len(text) < 100:
         return False
-    
+
     sample = text[:500]  # check first 500 chars
-    
-    # Look for lowercase followed by uppercase in middle of text
-    if re.search(r'[a-z][A-Z][a-z]', sample):
+
+    # Normal prose has a space roughly every 5-6 characters. If almost
+    # none appear, words were glued together regardless of how many
+    # 3+ letter tokens we can find.
+    if len(sample) >= 100 and sample.count(' ') < len(sample) * 0.05:
         return True
-    
-    # Check space to word ratio
+
     words = re.findall(r'\b[a-zA-Z]{3,}\b', sample)
     if len(words) < 5:
         return False
-    
+
     space_count = sample.count(' ')
     word_count = len(words)
-    
+
     # If there are many words but few spaces, text is likely broken
+    # (words glued together by the PDF extractor).
     return space_count < word_count * 0.4
 
 def reconstruct_from_words(words):
@@ -227,26 +240,45 @@ def fix_glued_words(text):
         
         if word.lower() in common_compounds:
             return word
-        
+
+        # A lowercase-to-uppercase transition is only a likely glue point
+        # when the trailing chunk isn't one of these common suffixes
+        # ("somethingElse" is one word, "helloWorld" is two).
+        common_suffixes = {
+            'else', 'thing', 'one', 'body', 'where', 'ever', 'how',
+            'self', 'time', 'day', 'night', 'side', 'way', 'wise',
+            'less', 'ness', 'man', 'men', 'woman', 'women',
+        }
+
         # Find lowercase to uppercase transitions
         for i in range(1, len(word) - 2):
             if word[i-1].islower() and word[i].isupper():
-                # Check if second part looks like a word
+                first_part = word[:i]
                 second_part = word[i:]
+                # Single-letter prefixes ("iPhone", "eBay") are not glue.
+                if len(first_part) < 2:
+                    continue
+                if second_part.lower() in common_suffixes:
+                    continue
+                # Check if second part looks like a word
                 if len(second_part) >= 3 and re.search(r'[aeiouyAEIOUY]', second_part):
                     # Check if this might be intentional
                     if second_part[0].isupper() and second_part[1:].islower():
                         return word[:i] + ' ' + word[i:]
-        
+
         return word
-    
+
     # Apply to potential glued words
     text = re.sub(r'\b[a-z]+[A-Z][a-zA-Z]{2,}\b', fix_single_word, text)
-    
-    # Fix punctuation spacing
-    text = re.sub(r'\s+([.,!?;:])', r'\1', text)
-    text = re.sub(r'([.,!?;:])([A-Za-z])', r'\1 \2', text)
-    
+
+    # Fix punctuation spacing without touching decimals ("3.14"),
+    # thousands separators ("1,000") or single-letter abbreviations
+    # ("e.g.", "U.S.A.").
+    text = re.sub(r'\s+([,;:!?])', r'\1', text)
+    text = re.sub(r'\s+\.(?=\s|$)', '.', text)
+    text = re.sub(r'(?<!\d)([,;:!?])(?=[A-Za-z])', r'\1 ', text)
+    text = re.sub(r'(?<=[A-Za-z]{2})\.(?=[A-Za-z])', '. ', text)
+
     return text
 
 def pdf_to_text(pdf_path):
@@ -311,20 +343,32 @@ def pdf_to_text(pdf_path):
     
     except Exception as e:
         console.log(f"[dim yellow]Error extracting[/dim yellow] {pdf_path}: {e}")
-        
-        # last resort, try PyPDF2 as fallback
+
+        # Discard whatever partial text pdfplumber managed to extract --
+        # otherwise the fallback below appends the whole document again
+        # and the output ends up duplicated.
+        text = ""
+
+        # last resort, try pypdf (PyPDF2 is its deprecated predecessor)
         try:
-            import PyPDF2
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                from PyPDF2 import PdfReader
             with pdf_path.open('rb') as f:
-                reader = PyPDF2.PdfReader(f)
+                reader = PdfReader(f)
                 for page in reader.pages:
                     page_text = page.extract_text()
                     if page_text:
-                        shift = auto_detect_shift(page_text)
-                        if shift != 0:
-                            page_text = decode_with_shift(page_text, shift)
+                        # Same rule as the main path: only decode when the
+                        # user actually enabled it, otherwise a spurious
+                        # shift detection garbles ordinary text.
+                        if ENABLE_DECODING:
+                            shift = auto_detect_shift(page_text)
+                            if shift != 0:
+                                page_text = decode_with_shift(page_text, shift)
                         text += page_text + "\n\n"
-            console.log(f"[#FFD93D]Used PyPDF2 fallback for[/#FFD93D] [olive]{pdf_path.name}[/olive]")
+            console.log(f"[#FFD93D]Used pypdf fallback for[/#FFD93D] [olive]{pdf_path.name}[/olive]")
         except Exception as e2:
             console.log(f"[bold dark_red]All extraction methods failed:[/bold dark_red] {e2}")
             console.print_exception()
@@ -504,6 +548,25 @@ def get_pdf_group_name(pdf_name):
     """Group PDFs by series name while avoiding per-volume numeric subfolders."""
     return derive_group_name(pdf_name.stem)
 
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8"):
+    """Write via a temp file + rename so a crash never leaves a truncated file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding=encoding)
+    tmp.replace(path)
+
+def next_volume_number(folder: Path, base_name: str) -> int:
+    """Next free volume number for `Base VnP.txt`, based on the highest existing
+    number rather than how many files exist -- counting files reused a number
+    whenever the folder had a gap (V1, V3 -> next would collide with V3)."""
+    pattern = re.compile(rf"^{re.escape(base_name)} V(\d+)P\.txt$")
+    numbers = [
+        int(m.group(1))
+        for p in folder.glob(f"{base_name} V*P.txt")
+        if (m := pattern.match(p.name))
+    ]
+    return max(numbers, default=0) + 1
+
 def metadata_path_for(txt_path: Path) -> Path:
     """Sidecar metadata file for a given book .txt -- same folder, same stem, .meta.json suffix."""
     return txt_path.with_name(txt_path.stem + ".meta.json")
@@ -521,7 +584,7 @@ def write_book_metadata(txt_path: Path, metadata: dict):
     # Only record what's actually known, an empty/None field is omitted
     # rather than written as null, so callers can just check truthiness.
     clean = {k: v for k, v in metadata.items() if v}
-    meta_path.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_write_text(meta_path, json.dumps(clean, indent=2, ensure_ascii=False))
 
 def read_book_metadata(txt_path: Path) -> dict:
     """Reads the sidecar written by write_book_metadata(), or {} if there isn't one / it's unreadable."""
@@ -546,6 +609,8 @@ def build_manifest(repo_root: Path) -> list[dict]:
     can prefer those when present and fall back to "title" otherwise.
     """
     entries = []
+    if not repo_root.exists():
+        return entries
     for group_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and not p.name.startswith('.')):
         for txt_file in sorted(group_dir.glob("*.txt")):
             relative = f"{group_dir.name}/{txt_file.name}"
@@ -573,7 +638,7 @@ def write_manifest(entries: list[dict]):
         "generated": int(time.time()),
         "books": entries,
     }
-    MANIFEST_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_write_text(MANIFEST_PATH, json.dumps(payload, indent=2, ensure_ascii=False))
     console.log(f"[#aae965]Wrote manifest[/#aae965] with [#74c7ec]{len(entries)}[/#74c7ec] book(s) to [underline]{MANIFEST_PATH.name}[/underline]")
 
 def git_publish(repo_root: Path):
@@ -663,12 +728,12 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
             for pdf in groups[group_name]:
                 console.print(f"  [#FF8C42]-{pdf.name}[/#FF8C42]")
             while True:
-                custom_base = console.input(f"[bold cyan]Base name for group[/bold cyan] [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max 22 chars[/#74c7ec]): ").strip()
+                custom_base = console.input(f"[bold cyan]Base name for group[/bold cyan] [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max {MAX_BASE_NAME} chars[/#74c7ec]): ").strip()
                 if not custom_base:
                     console.log("[italic red]Error: name cannot be empty[/italic red]")
                     continue
-                if len(custom_base) > 22:
-                    console.log("[bold bright_red]Error: name should not be more than 22 characters[/bold bright_red]")
+                if len(custom_base) > MAX_BASE_NAME:
+                    console.log(f"[bold bright_red]Error: name should not be more than {MAX_BASE_NAME} characters[/bold bright_red]")
                     continue
                 group_base_names[group_name] = custom_base
                 break
@@ -746,12 +811,17 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
         # Use the specific base_name for this group
         group_base = group_base_names[group_name]
         
-        for i, pdf_file in enumerate(group_pdfs, start=1):
+        # Start after the highest existing volume so a rerun never
+        # overwrites an earlier part, and only consume a number for a
+        # book that actually gets written.
+        volume_num = next_volume_number(output_path, group_base)
+
+        for pdf_file in group_pdfs:
             if pdf_file.name in list_of_item:
                 print(f"[yellow][SKIP] [#FF8C42]{pdf_file.name}[/#FF8C42] already converted[/yellow]")
                 continue
 
-            txt_filename = f"{group_base} V{i}P.txt"
+            txt_filename = f"{group_base} V{volume_num}P.txt"
             txt_path = output_path / txt_filename
 
             print(f"[italic #314fdd]Converting[/italic #314fdd] '[#FF8C42]{pdf_file.name}[/#FF8C42]' [#2042a3]to[/#2042a3] '[#00D9FF]{txt_filename}[/#00D9FF]'")
@@ -766,39 +836,45 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
                 for line in leftover[:5]:
                     console.log(f"  [dim]{line[:100]}[/dim]")
 
-            with txt_path.open("w", encoding="utf-8") as f:
-                f.write(final_text)
+            atomic_write_text(txt_path, final_text)
 
             # update the list
-            with Path("Saved_list.txt").open("a", encoding="utf-8") as file:
+            with SAVED_LIST_PATH.open("a", encoding="utf-8") as file:
                 file.write(pdf_file.name + "\n")
-                list_of_item.append(pdf_file.name)
+            list_of_item.append(pdf_file.name)
+            volume_num += 1
     console.log("[italic #ffa6c4]Conversion complete![/italic #ffa6c4]")
     print(rainbow("we are so barrack"))
 
     # Rebuild the manifest and offer to publish it, now that new .txt files exist.
     publish_to_github(DATA_REPO_DIR)
 
-console.save_html("fuckywucky.html")
-
-if __name__ == "__main__":
-    input_folder = input_folder.resolve()
+def main():
+    input_dir = (SCRIPT_DIR / "input_folder").resolve()
     print(Panel.fit(rainbow("Oehrasa")))
     ensure_data_repo_exists()
     read_to_file()
-    pdf_files = sorted(f for f in input_folder.iterdir() if f.suffix.lower() == ".pdf")
+    pdf_files = sorted(f for f in input_dir.iterdir() if f.suffix.lower() == ".pdf")
     todo_files = [f for f in pdf_files if f.name not in list_of_item]
-    
+
     if not todo_files:
         print("[dark_magenta]All PDF files are already converted, Nothing to do![/dark_magenta]")
         print(rainbow("its joever"))
-        quit()
+        return
 
     # Ask if individual naming or global naming
     naming_choice = console.input("[bold yellow]Name each group individually?[/bold yellow] ([bold green]Y[/bold green]/[bold red]n[/bold red]): ").strip().lower()
-    
+
     if naming_choice == 'y':
-        convert_folder(input_folder, base_name=None)  # Individual naming
+        convert_folder(input_dir, base_name=None)  # Individual naming
     else:
         base_name = get_base_name(todo_files)  # Global naming, shows what it applies to
-        convert_folder(input_folder, base_name)
+        convert_folder(input_dir, base_name)
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        # Debug artifact only -- written here instead of at import time so
+        # importing pdfcon (e.g. from gutenberg_scraper.py) has no side effects.
+        console.save_html(str(SCRIPT_DIR / "fuckywucky.html"))

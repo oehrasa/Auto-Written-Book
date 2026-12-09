@@ -55,13 +55,15 @@ publish_to_github(), derive_group_name(), and the shared DATA_REPO_DIR /
 console / rainbow setup, so the two scripts never drift out of sync on
 cleaning rules, manifest format, or group-naming logic.
 """
+import argparse
 import csv
 import gzip
 import json
-import re
+import os
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 from pathlib import Path
@@ -115,6 +117,14 @@ def _get(url: str, timeout: int) -> bytes:
         return resp.read()
 
 
+def _is_transient_error(e: Exception) -> bool:
+    """Only retry things a retry can plausibly fix (rate limits, 5xx, network),
+    not a 404/403 that will fail identically every time."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in (408, 425, 429, 500, 502, 503, 504)
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, OSError))
+
+
 def _get_with_retries(url: str, timeout: int, retries: int = 3, backoff: float = 2.0) -> bytes:
     last_err = None
     for attempt in range(1, retries + 1):
@@ -122,9 +132,10 @@ def _get_with_retries(url: str, timeout: int, retries: int = 3, backoff: float =
             return _get(url, timeout)
         except Exception as e:
             last_err = e
-            if attempt < retries:
-                console.log(f"[dim yellow]Request failed (attempt {attempt}/{retries}): {e} | retrying...[/dim yellow]")
-                time.sleep(backoff * attempt)
+            if attempt >= retries or not _is_transient_error(e):
+                break
+            console.log(f"[dim yellow]Request failed (attempt {attempt}/{retries}): {e} | retrying...[/dim yellow]")
+            time.sleep(backoff * attempt)
     if last_err is not None:
         raise last_err
     raise RuntimeError("Request failed without an exception")
@@ -147,18 +158,30 @@ def _get_via_curl(url: str, timeout: int) -> bytes:
     return result.stdout
 
 
-def search_gutendex(query: str) -> list[dict]:
-    url = f"{GUTENDEX_BASE}?search={urllib.parse.quote(query)}"
-    try:
-        raw = _get_via_curl(url, timeout=20)
-    except FileNotFoundError:
-        # No curl on this machine then fall back to urllib, even though
-        # it's the one known to get tarpitted by Cloudflare here, so a
-        # missing curl install doesn't crash the whole search.
-        console.log("[dim yellow]curl not found, using urllib for Gutendex (may hang/timeout behind Cloudflare)...[/dim yellow]")
-        raw = _get_with_retries(url, timeout=20, retries=2)
-    data = json.loads(raw.decode("utf-8"))
-    return data.get("results", [])
+def search_gutendex(query: str, max_results: int = CATALOG_MAX_RESULTS) -> list[dict]:
+    """Query Gutendex, following its `next` links until max_results or the end.
+
+    The API is paginated (~32/page); the old code only ever read page 1.
+    """
+    results: list[dict] = []
+    page = 1
+    while len(results) < max_results:
+        url = f"{GUTENDEX_BASE}?search={urllib.parse.quote(query)}&page={page}"
+        try:
+            raw = _get_via_curl(url, timeout=20)
+        except FileNotFoundError:
+            # No curl on this machine then fall back to urllib, even though
+            # it's the one known to get tarpitted by Cloudflare here, so a
+            # missing curl install doesn't crash the whole search.
+            console.log("[dim yellow]curl not found, using urllib for Gutendex (may hang/timeout behind Cloudflare)...[/dim yellow]")
+            raw = _get_with_retries(url, timeout=20, retries=2)
+        data = json.loads(raw.decode("utf-8"))
+        page_results = data.get("results", [])
+        results.extend(page_results)
+        if not page_results or not data.get("next"):
+            break
+        page += 1
+    return results[:max_results]
 
 
 def pick_plain_text_url(formats: dict) -> str | None:
@@ -188,23 +211,30 @@ def ensure_catalog_cached() -> Path:
 
 def search_catalog_offline(query: str) -> list[dict]:
     path = ensure_catalog_cached()
-    query_lower = query.lower()
+    tokens = [t for t in query.lower().split() if t]
     results = []
     with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
+            # The catalog also lists audio/video; only text can be downloaded.
+            if (row.get("Type") or "Text").strip() != "Text":
+                continue
             title = (row.get("Title") or "").strip()
             authors = (row.get("Authors") or "").strip()
-            if query_lower in title.lower() or query_lower in authors.lower():
+            haystack = f"{title} {authors}".lower()
+            # Every token has to match (AND), not just the whole phrase as a
+            # substring, so "austen emma" works when the title is "Emma".
+            if tokens and all(token in haystack for token in tokens):
                 results.append({
                     "id": row.get("Text#"),
                     "title": title or "?",
                     "authors": [{"name": authors}] if authors else [],
                     "formats": {},  # not known offline | resolved via candidate URLs at download time
                 })
-            if len(results) >= CATALOG_MAX_RESULTS:
-                break
-    return results
+    # Prefer titles that contain the query verbatim over author-only matches.
+    query_lower = query.lower()
+    results.sort(key=lambda r: 0 if query_lower in r["title"].lower() else 1)
+    return results[:CATALOG_MAX_RESULTS]
 
 
 def catalog_url_candidates(gid: str) -> list[str]:
@@ -226,10 +256,25 @@ def to_mirror_url(url: str) -> str:
 
 
 def _decode(raw: bytes) -> str:
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("latin-1")
+    # utf-8-sig strips a BOM; cp1252 covers the smart quotes/dashes that
+    # Gutenberg files often use (latin-1 would silently mojibake them).
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def looks_like_book_text(text: str) -> bool:
+    """Reject empty pages and HTML error pages masquerading as a book."""
+    stripped = text.strip()
+    if len(stripped) < 200:
+        return False
+    head = stripped[:2000].lower()
+    if head.startswith("<!doctype") or head.startswith("<html") or "<html" in head[:300]:
+        return False
+    return True
 
 
 def download_text(url: str) -> str:
@@ -237,12 +282,21 @@ def download_text(url: str) -> str:
     try:
         raw = _get_with_retries(mirror_url, timeout=30, retries=2)
     except Exception as e:
-        if mirror_url != url:
-            console.log(f"[dim yellow]Mirror fetch failed ({e}), falling back to gutenberg.org directly | this is against their automated-access ToS, use sparingly.[/dim yellow]")
+        allow_main = os.environ.get("GUTENBERG_ALLOW_MAIN_SITE", "").strip().lower() in ("1", "true", "yes")
+        if mirror_url != url and allow_main:
+            console.log(f"[dim yellow]Mirror fetch failed ({e}), falling back to gutenberg.org directly (GUTENBERG_ALLOW_MAIN_SITE is set).[/dim yellow]")
             raw = _get_with_retries(url, timeout=30, retries=2)
+        elif mirror_url != url:
+            raise RuntimeError(
+                f"Mirror fetch failed ({e}). Refusing to hit gutenberg.org directly "
+                "(against its automated-access ToS); set GUTENBERG_ALLOW_MAIN_SITE=1 to override."
+            ) from e
         else:
             raise
-    return _decode(raw)
+    text = _decode(raw)
+    if not looks_like_book_text(text):
+        raise ValueError(f"Downloaded content from {mirror_url} does not look like book text (HTML error page or empty response).")
+    return text
 
 
 def download_text_trying_candidates(urls: list[str]) -> str:
@@ -272,11 +326,14 @@ def show_results(results: list[dict], saved_ids: set[str]) -> None:
     console.print(table)
 
 
-def run():
+def run(args=None):
     conv.ensure_data_repo_exists()
     saved_ids = load_saved_ids()
 
-    query = console.input("[#51CF66]Search Project Gutenberg for[/#51CF66] (title/author, or blank to quit): ").strip()
+    if args and args.query:
+        query = args.query.strip()
+    else:
+        query = console.input("[#51CF66]Search Project Gutenberg for[/#51CF66] (title/author, or blank to quit): ").strip()
     if not query:
         return
 
@@ -302,9 +359,12 @@ def run():
 
     show_results(results, saved_ids)
 
-    choice_input = console.input(
-        "\n[#b5e3fb]Enter numbers to download[/#b5e3fb] ([bright_yellow]comma-separated, blank = cancel[/bright_yellow]): "
-    ).strip()
+    if args and args.pick:
+        choice_input = args.pick
+    else:
+        choice_input = console.input(
+            "\n[#b5e3fb]Enter numbers to download[/#b5e3fb] ([bright_yellow]comma-separated, blank = cancel[/bright_yellow]): "
+        ).strip()
     if not choice_input:
         return
 
@@ -326,10 +386,13 @@ def run():
         authors = ", ".join(a.get("name", "?") for a in book.get("authors", [])) or "Unknown"
         console.print(f"  [#FF8C42]-{book.get('title', '?')}[/#FF8C42] [dim]by {authors}[/dim] (Gutenberg #{book['id']})")
 
-    custom_group = console.input(
-        "\n[#cf2c2f]Group/series name[/#cf2c2f] for the books listed above "
-        "([bright_yellow]blank = auto-detect per title, X = exit[/bright_yellow]): "
-    ).strip()
+    if args and args.group is not None:
+        custom_group = args.group.strip()
+    else:
+        custom_group = console.input(
+            "\n[#cf2c2f]Group/series name[/#cf2c2f] for the books listed above "
+            "([bright_yellow]blank = auto-detect per title, X = exit[/bright_yellow]): "
+        ).strip()
     if custom_group.lower() == "x":
         console.log("[#ee243e]Conversion is [strike]cancelled[/strike] by user[/#ee243e]")
         return
@@ -348,14 +411,17 @@ def run():
         for book in books_in_group:
             console.print(f"  [#FF8C42]-{book.get('title', '?')}[/#FF8C42] (Gutenberg #{book['id']})")
         while True:
-            base_name = console.input(
-                f"[bold cyan]Base name[/bold cyan] for group [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max 22 chars[/#74c7ec]): "
-            ).strip()
+            if args and args.base:
+                base_name = args.base.strip()
+            else:
+                base_name = console.input(
+                    f"[bold cyan]Base name[/bold cyan] for group [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max {conv.MAX_BASE_NAME} chars[/#74c7ec]): "
+                ).strip()
             if not base_name:
                 console.log("[italic red]Base name cannot be empty[/italic red]")
                 continue
-            if len(base_name) > 22:
-                console.log("[bold bright_red]Base name should not be more than 22 characters[/bold bright_red]")
+            if len(base_name) > conv.MAX_BASE_NAME:
+                console.log(f"[bold bright_red]Base name should not be more than {conv.MAX_BASE_NAME} characters[/bold bright_red]")
                 continue
             group_base_names[group_name] = base_name
             break
@@ -366,10 +432,11 @@ def run():
         output_path.mkdir(parents=True, exist_ok=True)
         base_name = group_base_names[group_name]
 
-        existing_volumes = sorted(output_path.glob(f"{re.escape(base_name)} V*P.txt"))
-        next_volume = len(existing_volumes) + 1
+        # Highest existing number + 1, not file count, so gaps never cause
+        # an overwrite; only advance it for books actually saved.
+        volume_num = conv.next_volume_number(output_path, base_name)
 
-        for i, book in enumerate(books_in_group):
+        for book in books_in_group:
             gid = str(book["id"])
             title = book.get("title", "?")
 
@@ -402,15 +469,17 @@ def run():
                 console.log(f"[bold yellow]Warning:[/bold yellow] '{title}' still mentions 'Gutenberg' {len(leftover)} time after cleaning | review before publishing! :")
                 for line in leftover[:5]:
                     console.log(f"  [dim]{line[:100]}[/dim]")
-                proceed = console.input("  [#b5e3fb]Save anyway?[/#b5e3fb] ([bold #71bc18]Y[/bold #71bc18]/[#ffdb4f]N[/#ffdb4f]): ").strip().lower()
+                if args and args.yes:
+                    proceed = "y"
+                else:
+                    proceed = console.input("  [#b5e3fb]Save anyway?[/#b5e3fb] ([bold #71bc18]Y[/bold #71bc18]/[#ffdb4f]N[/#ffdb4f]): ").strip().lower()
                 if proceed != "y":
                     console.log(f"[dim bright_black]Skipped '{title}'.[/dim bright_black]")
                     continue
 
-            volume_num = next_volume + i
             txt_filename = f"{base_name} V{volume_num}P.txt"
             txt_path = output_path / txt_filename
-            txt_path.write_text(final_text, encoding="utf-8")
+            conv.atomic_write_text(txt_path, final_text)
 
             author = ", ".join(a.get("name", "?") for a in book.get("authors", [])) or None
             conv.write_book_metadata(txt_path, {
@@ -423,6 +492,7 @@ def run():
             mark_saved(gid)
             saved_ids.add(gid)
             downloaded_any = True
+            volume_num += 1
             console.log(f"[#aae965]Saved[/#aae965] -> {txt_path}")
 
             time.sleep(DOWNLOAD_DELAY_SECONDS)
@@ -432,10 +502,29 @@ def run():
         return
 
     console.log("[italic #ffa6c4]Gutenberg import complete![/italic #ffa6c4]")
-    conv.publish_to_github(conv.DATA_REPO_DIR)
+    if args and args.no_publish:
+        console.log("[dim bright_black]Skipped publish (--no-publish).[/dim bright_black]")
+    else:
+        conv.publish_to_github(conv.DATA_REPO_DIR)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Search and download public-domain books from Project Gutenberg.",
+    )
+    parser.add_argument("--query", help="search term; skips the interactive search prompt")
+    parser.add_argument("--pick", help="comma-separated result numbers to download")
+    parser.add_argument("--group", help="group/series folder name (default: auto-detect per title)")
+    parser.add_argument("--base", help=f"base file name for every group (max {conv.MAX_BASE_NAME} chars)")
+    parser.add_argument("--yes", action="store_true", help="save even when leftover Gutenberg mentions are found")
+    parser.add_argument("--no-publish", action="store_true", help="don't rebuild/offer to push index.json")
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     from rich.panel import Panel
     console.print(Panel.fit(rainbow("Ea-nasir's Public Domain Bookshelf")))
-    run()
+    try:
+        run(parse_args())
+    except KeyboardInterrupt:
+        console.log("[#ee243e]Cancelled.[/#ee243e]")

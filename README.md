@@ -37,17 +37,38 @@
 2. run it using `python pdfcon.py` or just use VsCode built-in 
 3. happy happy
 
+To pull public-domain books from Project Gutenberg instead:
+
+```
+python gutenberg_scraper.py
+```
+
+It is fully interactive by default, and can also run unattended:
+
+```
+python gutenberg_scraper.py --query "jane austen" --pick 1,2 --base Austen --group Classics --no-publish
+```
+
+`Backfill_gutenberg_metadata.py` retrofits title/author metadata onto older
+Gutenberg downloads.
+
+## Tests
+
+```
+python -m unittest discover -s tests
+```
+
 ## Dependencies
 | Library | Version |
 |---|---|
-| Python | ≥ 3.8 |
-| rich | ≥ 13.0.0 |
-| pdfplumber | ≥ 0.9.0 |
-| PyPDF2 | ≥ 2.0.0 |
+| Python | ≥ 3.8 |
+| rich | ≥ 13.0.0 |
+| pdfplumber | ≥ 0.9.0 |
+| pypdf | ≥ 5.0.0 (PyPDF2 still works as a fallback) |
 
 > [!IMPORTANT]
 >
-> if you're using the python file alone, you still have create the input_file
+> if you're using the python file alone, you still have create the input_folder
 
 ## Contributing
 

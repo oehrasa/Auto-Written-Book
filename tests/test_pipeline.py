@@ -1,0 +1,150 @@
+"""Regression tests for the pdfcon / gutenberg_scraper pipeline.
+
+Run from the repo root with:  python -m unittest discover -s tests
+These never touch the network -- catalog/search helpers are fed local data.
+"""
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pdfcon as conv  # noqa: E402
+import gutenberg_scraper as gs  # noqa: E402
+
+
+class GluedWordTests(unittest.TestCase):
+    def test_preserves_decimals_and_abbreviations(self):
+        for text in (
+            "Value is 3.14 exactly",
+            "See U.S.A. and e.g. this",
+            "Cost 1,000 dollars",
+            "chapter 2.5 applies",
+        ):
+            self.assertEqual(conv.fix_glued_words(text), text)
+
+    def test_splits_real_camel_case(self):
+        self.assertEqual(conv.fix_glued_words("helloWorld"), "hello World")
+
+    def test_does_not_split_common_suffixes_or_brands(self):
+        self.assertEqual(conv.fix_glued_words("somethingElse"), "somethingElse")
+        self.assertEqual(conv.fix_glued_words("iPhone and eBay"), "iPhone and eBay")
+
+
+class BrokenTextTests(unittest.TestCase):
+    def test_normal_prose_is_not_broken(self):
+        text = "The iPhone was released in 2007. McDonald's and eBay are companies. " * 3
+        self.assertFalse(conv.is_text_broken(text))
+
+    def test_glued_lowercase_is_broken(self):
+        self.assertTrue(conv.is_text_broken("thequickbrownfoxjumpsoverthelazydog" * 5))
+
+    def test_short_text_is_never_broken(self):
+        self.assertFalse(conv.is_text_broken("hi"))
+
+
+class VolumeNumberingTests(unittest.TestCase):
+    def test_empty_folder_starts_at_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(conv.next_volume_number(Path(d), "Base"), 1)
+
+    def test_gap_does_not_cause_collision(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for v in (1, 3):
+                (folder / f"Base V{v}P.txt").write_text("x")
+            self.assertEqual(conv.next_volume_number(folder, "Base"), 4)
+
+    def test_other_base_names_are_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "Other V9P.txt").write_text("x")
+            self.assertEqual(conv.next_volume_number(folder, "Base"), 1)
+
+
+class CleaningTests(unittest.TestCase):
+    def test_gutenberg_boilerplate_removed(self):
+        text = (
+            "header junk\n"
+            "*** START OF THE PROJECT GUTENBERG EBOOK TEST ***\n"
+            "Chapter 1\n\nHello world\n"
+            "*** END OF THE PROJECT GUTENBERG EBOOK TEST ***\n"
+            "license junk"
+        )
+        cleaned = conv.clean_text(text)
+        self.assertIn("Hello world", cleaned)
+        self.assertNotIn("header junk", cleaned)
+        self.assertNotIn("license junk", cleaned)
+
+    def test_leftover_mentions_detected(self):
+        self.assertEqual(conv.find_leftover_gutenberg_mentions("Produced by Project Gutenberg"), ["Produced by Project Gutenberg"])
+        self.assertEqual(conv.find_leftover_gutenberg_mentions("clean text"), [])
+
+    def test_limit_blank_lines(self):
+        self.assertEqual(conv.limit_blank_lines("a\n\n\n\nb"), "a\n\nb")
+
+    def test_derive_group_name_drops_volume(self):
+        self.assertEqual(conv.derive_group_name("Overlord Volume 04 - The Lizardman Heroes"), "Overlord The Lizardman Heroes")
+
+
+class AtomicWriteTests(unittest.TestCase):
+    def test_writes_and_leaves_no_tmp_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "out.txt"
+            conv.atomic_write_text(path, "hello")
+            self.assertEqual(path.read_text(), "hello")
+            self.assertFalse(list(Path(d).glob("*.tmp")))
+
+    def test_metadata_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Book V1P.txt"
+            path.write_text("x")
+            conv.write_book_metadata(path, {"title": "T", "author": "A", "empty": None})
+            self.assertEqual(conv.read_book_metadata(path), {"title": "T", "author": "A"})
+
+
+class ScraperHelperTests(unittest.TestCase):
+    def test_decode_cp1252(self):
+        raw = "\u201cSmart\u201d \u2013 dash".encode("cp1252")
+        self.assertEqual(gs._decode(raw), "\u201cSmart\u201d \u2013 dash")
+
+    def test_decode_strips_bom(self):
+        self.assertEqual(gs._decode(b"\xef\xbb\xbfhello"), "hello")
+
+    def test_looks_like_book_text(self):
+        self.assertFalse(gs.looks_like_book_text("<html><body>404</body></html>"))
+        self.assertFalse(gs.looks_like_book_text("short"))
+        self.assertTrue(gs.looks_like_book_text("Chapter One\n" + "It was a dark night. " * 20))
+
+    def test_transient_error_classification(self):
+        not_found = urllib.error.HTTPError("http://x", 404, "nope", None, None)
+        unavailable = urllib.error.HTTPError("http://x", 503, "busy", None, None)
+        self.assertFalse(gs._is_transient_error(not_found))
+        self.assertTrue(gs._is_transient_error(unavailable))
+        self.assertTrue(gs._is_transient_error(urllib.error.URLError("down")))
+
+    def test_catalog_search_and_filter(self):
+        csv_text = (
+            "Text#,Type,Title,Authors\n"
+            '1,Text,Emma,Austen, Jane\n'
+            '2,Text,Sense and Sensibility,Austen, Jane\n'
+            '3,Sound,Emma Audiobook,Austen, Jane\n'
+            '4,Text,Frankenstein,Shelley, Mary\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "catalog.csv"
+            path.write_text(csv_text, encoding="utf-8")
+            original = gs.ensure_catalog_cached
+            gs.ensure_catalog_cached = lambda: path
+            try:
+                results = gs.search_catalog_offline("austen emma")
+            finally:
+                gs.ensure_catalog_cached = original
+        titles = [r["title"] for r in results]
+        self.assertEqual(titles, ["Emma"])  # AND match, audio excluded
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime artifacts
+fuckywucky.html
+
+# Source PDFs are user data, not repo content
+input_folder/
+
+# Local state / caches
+pg_catalog_cache.csv
+Saved_list.txt
+Saved_gutenberg_list.txt
