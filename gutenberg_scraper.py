@@ -61,6 +61,7 @@ import gzip
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 import urllib.error
@@ -86,6 +87,7 @@ MIRROR_HOST = "gutenberg.pglaf.org"
 # alternative to search/scraping. Used as a fallback if Gutendex is down.
 CATALOG_URL = f"https://{MIRROR_HOST}/cache/epub/feeds/pg_catalog.csv.gz"
 CATALOG_CACHE = conv.SCRIPT_DIR / "pg_catalog_cache.csv"
+CATALOG_DB = conv.SCRIPT_DIR / "pg_catalog.sqlite"
 CATALOG_MAX_AGE_DAYS = 7
 CATALOG_MAX_RESULTS = 25
 
@@ -209,32 +211,105 @@ def ensure_catalog_cached() -> Path:
     return CATALOG_CACHE
 
 
-def search_catalog_offline(query: str) -> list[dict]:
-    path = ensure_catalog_cached()
+def ensure_catalog_db() -> Path:
+    """Build (or reuse) a SQLite index of the official catalog CSV.
+
+    Indexing once turns each search into a quick query instead of a full
+    ~90k-row CSV scan, and lets us filter by type/language. Rebuilt only
+    when the CSV cache is newer than the database.
+    """
+    csv_path = ensure_catalog_cached()
+    if CATALOG_DB.exists() and CATALOG_DB.stat().st_mtime >= csv_path.stat().st_mtime:
+        return CATALOG_DB
+
+    tmp_db = CATALOG_DB.with_name(CATALOG_DB.name + ".tmp")
+    tmp_db.unlink(missing_ok=True)
+    console.log("[dim]Indexing Project Gutenberg catalog into SQLite (one-time per catalog refresh)...[/dim]")
+    conn = sqlite3.connect(tmp_db)
+    try:
+        conn.execute(
+            "CREATE TABLE books (id TEXT, title TEXT NOT NULL, authors TEXT, language TEXT, type TEXT, subjects TEXT)"
+        )
+        with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.DictReader(f)
+            conn.executemany(
+                "INSERT INTO books VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    (
+                        (row.get("Text#") or "").strip(),
+                        (row.get("Title") or "").strip(),
+                        (row.get("Authors") or "").strip(),
+                        (row.get("Language") or "").strip(),
+                        (row.get("Type") or "Text").strip(),
+                        (row.get("Subjects") or "").strip(),
+                    )
+                    for row in reader
+                ),
+            )
+        conn.execute("CREATE INDEX idx_books_title ON books(title)")
+        conn.execute("CREATE INDEX idx_books_authors ON books(authors)")
+        conn.execute("CREATE INDEX idx_books_type ON books(type)")
+        conn.commit()
+    finally:
+        conn.close()
+    CATALOG_DB.unlink(missing_ok=True)
+    tmp_db.replace(CATALOG_DB)
+    return CATALOG_DB
+
+
+def search_catalog_offline(query: str, language: str | None = None) -> list[dict]:
+    db_path = ensure_catalog_db()
     tokens = [t for t in query.lower().split() if t]
-    results = []
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            # The catalog also lists audio/video; only text can be downloaded.
-            if (row.get("Type") or "Text").strip() != "Text":
-                continue
-            title = (row.get("Title") or "").strip()
-            authors = (row.get("Authors") or "").strip()
-            haystack = f"{title} {authors}".lower()
-            # Every token has to match (AND), not just the whole phrase as a
-            # substring, so "austen emma" works when the title is "Emma".
-            if tokens and all(token in haystack for token in tokens):
-                results.append({
-                    "id": row.get("Text#"),
-                    "title": title or "?",
-                    "authors": [{"name": authors}] if authors else [],
-                    "formats": {},  # not known offline | resolved via candidate URLs at download time
-                })
-    # Prefer titles that contain the query verbatim over author-only matches.
-    query_lower = query.lower()
-    results.sort(key=lambda r: 0 if query_lower in r["title"].lower() else 1)
-    return results[:CATALOG_MAX_RESULTS]
+    if not tokens:
+        return []
+
+    clauses = ["type = 'Text'"]
+    params: list[str] = []
+    for token in tokens:
+        # Every token has to match (AND), not just the whole phrase as a
+        # substring, so "austen emma" works when the title is "Emma".
+        clauses.append("lower(title || ' ' || authors) LIKE ?")
+        params.append(f"%{token}%")
+    if language:
+        clauses.append("language = ?")
+        params.append(language)
+
+    sql = (
+        f"SELECT id, title, authors FROM books WHERE {' AND '.join(clauses)} "
+        "ORDER BY CASE WHEN lower(title) LIKE ? THEN 0 ELSE 1 END, title LIMIT ?"
+    )
+    params.extend([f"%{query.lower()}%", str(CATALOG_MAX_RESULTS)])
+
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    return [
+        {
+            "id": row[0],
+            "title": row[1] or "?",
+            "authors": [{"name": row[2]}] if row[2] else [],
+            "formats": {},  # not known offline | resolved via candidate URLs at download time
+        }
+        for row in rows
+    ]
+
+
+def catalog_lookup_by_id(gid: str) -> dict | None:
+    """Metadata for one Gutenberg ID from the SQLite catalog, or None."""
+    db_path = ensure_catalog_db()
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT title, authors FROM books WHERE id = ? AND type = 'Text' LIMIT 1", (gid,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {"id": gid, "title": row[0] or "?", "authors": [{"name": row[1]}] if row[1] else []}
 
 
 def catalog_url_candidates(gid: str) -> list[str]:

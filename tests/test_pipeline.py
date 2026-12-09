@@ -136,14 +136,19 @@ class ScraperHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "catalog.csv"
             path.write_text(csv_text, encoding="utf-8")
-            original = gs.ensure_catalog_cached
+            original_cache = gs.ensure_catalog_cached
+            original_db = gs.CATALOG_DB
             gs.ensure_catalog_cached = lambda: path
+            gs.CATALOG_DB = Path(d) / "catalog.sqlite"
             try:
                 results = gs.search_catalog_offline("austen emma")
+                lookup = gs.catalog_lookup_by_id("4")
             finally:
-                gs.ensure_catalog_cached = original
+                gs.ensure_catalog_cached = original_cache
+                gs.CATALOG_DB = original_db
         titles = [r["title"] for r in results]
         self.assertEqual(titles, ["Emma"])  # AND match, audio excluded
+        self.assertEqual(lookup["title"], "Frankenstein")
 
 
 class MinecraftGuardrailTests(unittest.TestCase):

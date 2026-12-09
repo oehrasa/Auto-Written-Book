@@ -9,7 +9,6 @@ repo (found by scanning existing "*.meta.json" files for "gutenberg_id") is
 skipped up front, so a partial run or a later rerun won't re-ask about IDs
 you already resolved.
 """
-import csv
 import difflib
 import json
 from pathlib import Path
@@ -64,20 +63,8 @@ def fetch_by_gutendex_id(gid: str) -> dict | None:
 
 
 def fetch_by_catalog_id(gid: str) -> dict | None:
-    """Fallback lookup: scan the cached official catalog CSV for a matching Text# (Gutenberg ID)."""
-    path = gs.ensure_catalog_cached()
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if (row.get("Text#") or "").strip() == gid:
-                title = (row.get("Title") or "").strip()
-                authors = (row.get("Authors") or "").strip()
-                return {
-                    "id": gid,
-                    "title": title or "?",
-                    "authors": [{"name": authors}] if authors else [],
-                }
-    return None
+    """Fallback lookup: query the SQLite catalog index for a matching Gutenberg ID."""
+    return gs.catalog_lookup_by_id(gid)
 
 
 def fetch_book_info(gid: str) -> dict | None:
