@@ -11,6 +11,7 @@ your-project/
 ├── pdfcon.py
 ├── gutenberg_scraper.py
 ├── Backfill_gutenberg_metadata.py
+├── booklib/                   # shared library modules imported by the scripts
 ├── input_folder/              # PDFs for pdfcon.py go here
 ├── Saved_list.txt             # touch these three if they don't exist yet
 ├── Saved_gutenberg_list.txt
@@ -68,9 +69,9 @@ docker compose run --rm converter python Backfill_gutenberg_metadata.py
 
 ## Notes
 
-- The image only bakes in the three `.py` files and their pip deps. PDFs,
-  the Ashurbanipal clone, and the saved-list/catalog-cache state all live
-  on the host via bind mounts, so nothing is lost on rebuild.
+- The image only bakes in the `.py` entry points, the `booklib/` package and
+  their pip deps. PDFs, the Ashurbanipal clone, and the saved-list/catalog-cache
+  state all live on the host via bind mounts, so nothing is lost on rebuild.
 - `pdfcon.py`'s `ensure_data_repo_exists()` checks `ASHURBANIPAL_REPO` (set
   in the Dockerfile/compose file to `/data/Ashurbanipal`) — as long as the
   volume mount above points at your real clone, this just works.

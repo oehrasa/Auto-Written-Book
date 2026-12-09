@@ -2,6 +2,7 @@ input_folder/
 Saved_list.txt
 Saved_gutenberg_list.txt
 pg_catalog_cache.csv
+pg_catalog.sqlite
 fuckywucky.html
 .git
 __pycache__/
