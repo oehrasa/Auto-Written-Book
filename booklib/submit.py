@@ -80,6 +80,9 @@ def prepare_submission(
         raise SubmissionError("a numeric Gutenberg ID is required")
 
     raw_text = _read_raw_file(raw_file) if raw_file else fetch_raw_gutenberg(gutenberg_id)
+    # Normalize line endings first: the library is LF-only, and a CRLF file
+    # (e.g. saved on Windows) would otherwise trip the control-character check.
+    raw_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     raw_bytes = raw_text.encode("utf-8")
     metadata = build_metadata(gutenberg_id, raw_bytes, note=note)
 

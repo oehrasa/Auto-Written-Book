@@ -71,7 +71,7 @@ class FormatTests(unittest.TestCase):
     def test_import_text_dispatch(self):
         with tempfile.TemporaryDirectory() as d:
             txt = Path(d) / "a.txt"
-            txt.write_text("hello\r\nworld")
+            txt.write_bytes(b"hello\r\nworld")  # explicit bytes: no platform newline translation
             self.assertEqual(formats.import_text(txt), "hello\nworld\n")
             with self.assertRaises(ValueError):
                 formats.import_text(Path(d) / "a.pdf")

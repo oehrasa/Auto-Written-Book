@@ -91,6 +91,19 @@ class SubmitTests(unittest.TestCase):
         self.assertTrue((directory / "raw.txt").exists())
         self.assertEqual(submission_rules.validate_submission_dir(directory), [])
 
+    def test_prepare_normalizes_crlf(self):
+        raw_file = Path(self._tmp.name) / "pg158_crlf.txt"
+        raw_file.write_bytes(b"line one\r\nline two\r\n" * 50)
+        original = config.DATA_REPO_DIR
+        config.DATA_REPO_DIR = self.repo
+        try:
+            directory = submit.prepare_submission("158", raw_file=raw_file)
+        finally:
+            config.DATA_REPO_DIR = original
+        stored = (directory / "raw.txt").read_bytes()
+        self.assertNotIn(b"\r", stored)
+        self.assertEqual(submission_rules.validate_submission_dir(directory), [])
+
     def test_prepare_requires_data_repo(self):
         raw_file = Path(self._tmp.name) / "pg.txt"
         raw_file.write_text(RAW, encoding="utf-8")
