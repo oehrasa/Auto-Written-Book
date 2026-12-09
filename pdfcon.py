@@ -8,6 +8,7 @@ now also builds/publishes index.json so the BookImporter module can fetch the
 library remotely over GitHub Pages instead of needing the .txt files locally.
 """
 import json
+import math
 import os
 import subprocess
 import time
@@ -35,6 +36,19 @@ ENABLE_DECODING = False  # set True to enable auto-decoding or False & will skip
 # capped at 32 characters. Keep a shorter budget so "Base V12P" still fits.
 MAX_BASE_NAME = 22
 SAVED_LIST_PATH = SCRIPT_DIR / "Saved_list.txt"
+
+# Downstream BookImporter turns each .txt into Minecraft written books:
+# 100 pages per book, ~255 characters per page. These drive the preview
+# printed after each conversion; the actual split happens in the addon.
+MC_PAGES_PER_BOOK = 100
+MC_CHARS_PER_PAGE = 255
+
+# Extraction backend: "plumber" (default, layout-aware) or "pdfium"
+# (much faster, fewer layout heuristics). Override with:
+#   PDFCON_EXTRACTOR=pdfium python pdfcon.py
+EXTRACTOR = os.environ.get("PDFCON_EXTRACTOR", "plumber").strip().lower()
+PDF_PASSWORD = os.environ.get("PDFCON_PDF_PASSWORD")
+OCR_ENABLED = os.environ.get("PDFCON_OCR", "1").strip().lower() not in ("0", "false", "no")
 
 # --- Remote library (GitHub Pages) settings ---------------------------------
 # The converter script lives in its own repo (Auto-Written-Book). The .txt
@@ -135,7 +149,10 @@ def get_base_name(pdf_files=None):
         if len(base_name) > MAX_BASE_NAME:
             console.log(f"[bold bright_red]Error: name should not be more than[/bold bright_red] [#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [underline #eba0ac]characters[/underline #eba0ac]")
             continue
-        return base_name
+        safe = safe_base_name(base_name)
+        if safe != base_name:
+            console.log(f"[dim yellow]Using '{safe}' (removed characters unsafe in file names).[/dim yellow]")
+        return safe
 
 def preview_structure(groups, base_names):
     print("\n[#fbf2c2]========== PREVIEW ==========[/#fbf2c2]\n")
@@ -281,24 +298,109 @@ def fix_glued_words(text):
 
     return text
 
-def pdf_to_text(pdf_path):
-    """Universal PDF text extraction that works with all formats"""
-    text = ""
-    
+def _is_encrypted(pdf_path) -> bool:
     try:
-        with pdfplumber.open(pdf_path) as pdf:
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            from PyPDF2 import PdfReader
+        with pdf_path.open("rb") as f:
+            return bool(PdfReader(f).is_encrypted)
+    except Exception:
+        return False
+
+
+def _prompt_password(pdf_path):
+    """PDF_PASSWORD if set, else asks once. Returns None when the user gives up."""
+    if PDF_PASSWORD:
+        return PDF_PASSWORD
+    password = console.input(
+        f"[#fee048]{pdf_path.name}[/#fee048] is password-protected. "
+        "Password ([bright_yellow]blank = skip[/bright_yellow]): "
+    ).strip()
+    return password or None
+
+
+def _open_pdfplumber(pdf_path):
+    try:
+        return pdfplumber.open(pdf_path, password=PDF_PASSWORD)
+    except Exception:
+        if not _is_encrypted(pdf_path):
+            raise
+        password = _prompt_password(pdf_path)
+        if password is None:
+            raise
+        return pdfplumber.open(pdf_path, password=password)
+
+
+def _finalize_page_text(page_text):
+    """Shared per-page post-processing (glue repair + optional cipher decode)."""
+    if not page_text:
+        return ""
+    page_text = fix_glued_words(page_text)
+    if ENABLE_DECODING:
+        shift = auto_detect_shift(page_text)
+        if shift != 0:
+            page_text = decode_with_shift(page_text, shift)
+    return page_text
+
+
+def _ocr_page_image(page, page_num):
+    """OCR a rendered pypdfium2 page, if pytesseract + tesseract are installed."""
+    try:
+        import pytesseract
+    except ImportError:
+        return ""
+    try:
+        bitmap = page.render(scale=2)
+        try:
+            image = bitmap.to_pil()
+        finally:
+            bitmap.close()
+        return pytesseract.image_to_string(image)
+    except Exception as e:
+        console.log(f"[dim yellow]OCR failed on page {page_num}: {e}[/dim yellow]")
+        return ""
+
+
+def _ocr_page_from_path(pdf_path, page_index):
+    """OCR one page through a short-lived pdfium handle (plumber path helper)."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return ""
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path), password=PDF_PASSWORD)
+    except Exception:
+        return ""
+    try:
+        page = doc[page_index]
+        try:
+            return _ocr_page_image(page, page_index + 1)
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+
+def _pdf_to_text_plumber(pdf_path):
+    """PDF extraction using pdfplumber (layout-aware, slower)."""
+    text = ""
+
+    try:
+        with _open_pdfplumber(pdf_path) as pdf:
             pdf_name = pdf_path.name
             print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42]")
-            
+
             total_pages = len(pdf.pages)
             with Progress() as progress:
                 task = progress.add_task(f"[#9B59B6]Pages[/#9B59B6] [#e0160c]From[/#e0160c] [#39FF14]{pdf_name}[/#39FF14]", total=total_pages)
-                
+
                 for page_num in range(1, total_pages + 1):
                     page = pdf.pages[page_num - 1]
                     # Try standard extraction first
                     page_text = page.extract_text(layout=False)
-                    
+
                     # Check if text is broken
                     if is_text_broken(page_text):
                         # Extract words and reconstruct
@@ -309,13 +411,13 @@ def pdf_to_text(pdf_path):
                             use_text_flow=True,
                             split_at_punctuation=True
                         )
-                        
+
                         if words:
                             page_text = reconstruct_from_words(words)
                         else:
                             # Fallback: try with layout
                             page_text = page.extract_text(layout=True)
-                    
+
                     # If there is still no text, try different parameters
                     if not page_text or len(page_text.strip()) < 20:
                         page_text = page.extract_text(
@@ -324,23 +426,20 @@ def pdf_to_text(pdf_path):
                             layout=False,
                             use_text_flow=False
                         )
-                    
+
+                    page_text = _finalize_page_text(page_text)
+
+                    # Image-only page: try OCR if the tooling is available.
+                    if not page_text.strip() and OCR_ENABLED:
+                        page_text = _ocr_page_from_path(pdf_path, page_num - 1)
+
                     if page_text:
-                        # Fix any glued words
-                        page_text = fix_glued_words(page_text)
-                        
-                        # Auto-detect and decode cipher (optional)
-                        if ENABLE_DECODING:
-                            shift = auto_detect_shift(page_text)
-                            if shift != 0:
-                                page_text = decode_with_shift(page_text, shift)
-                        
                         text += page_text + "\n\n"
                     else:
                         print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
-                    
+
                     progress.update(task, advance=1)
-    
+
     except Exception as e:
         console.log(f"[dim yellow]Error extracting[/dim yellow] {pdf_path}: {e}")
 
@@ -357,24 +456,77 @@ def pdf_to_text(pdf_path):
                 from PyPDF2 import PdfReader
             with pdf_path.open('rb') as f:
                 reader = PdfReader(f)
+                if reader.is_encrypted and not PDF_PASSWORD:
+                    reader.decrypt("")
                 for page in reader.pages:
-                    page_text = page.extract_text()
+                    page_text = _finalize_page_text(page.extract_text())
                     if page_text:
-                        # Same rule as the main path: only decode when the
-                        # user actually enabled it, otherwise a spurious
-                        # shift detection garbles ordinary text.
-                        if ENABLE_DECODING:
-                            shift = auto_detect_shift(page_text)
-                            if shift != 0:
-                                page_text = decode_with_shift(page_text, shift)
                         text += page_text + "\n\n"
             console.log(f"[#FFD93D]Used pypdf fallback for[/#FFD93D] [olive]{pdf_path.name}[/olive]")
         except Exception as e2:
             console.log(f"[bold dark_red]All extraction methods failed:[/bold dark_red] {e2}")
             console.print_exception()
-    
+
     return text
 
+
+def pdf_to_text_pdfium(pdf_path):
+    """Fast extraction via pypdfium2 (PDFCON_EXTRACTOR=pdfium).
+
+    Noticeably quicker on large books, but does less layout repair than the
+    pdfplumber path -- good default for already-text-clean PDFs.
+    """
+    import pypdfium2 as pdfium
+
+    text = ""
+    password = PDF_PASSWORD
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path), password=password)
+    except Exception:
+        if not _is_encrypted(pdf_path):
+            raise
+        password = _prompt_password(pdf_path)
+        if password is None:
+            return ""
+        doc = pdfium.PdfDocument(str(pdf_path), password=password)
+
+    try:
+        total_pages = len(doc)
+        pdf_name = pdf_path.name
+        print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42] [dim](pdfium)[/dim]")
+        with Progress() as progress:
+            task = progress.add_task(f"[#9B59B6]Pages[/#9B59B6] [#e0160c]From[/#e0160c] [#39FF14]{pdf_name}[/#39FF14]", total=total_pages)
+            for page_num in range(total_pages):
+                page = doc[page_num]
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        page_text = textpage.get_text_range()
+                    finally:
+                        textpage.close()
+
+                    page_text = _finalize_page_text(page_text)
+                    if not page_text.strip() and OCR_ENABLED:
+                        page_text = _ocr_page_image(page, page_num + 1)
+
+                    if page_text:
+                        text += page_text + "\n\n"
+                    else:
+                        print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num + 1}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
+                finally:
+                    page.close()
+                progress.update(task, advance=1)
+    finally:
+        doc.close()
+
+    return text
+
+
+def pdf_to_text(pdf_path):
+    """Universal PDF text extraction that works with all formats."""
+    if EXTRACTOR == "pdfium":
+        return pdf_to_text_pdfium(pdf_path)
+    return _pdf_to_text_plumber(pdf_path)
 def remove_gutenberg_boilerplate(text):
     """
     Strip Project Gutenberg's injected header/footer boilerplate.
@@ -552,8 +704,27 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8"):
     """Write via a temp file + rename so a crash never leaves a truncated file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding=encoding)
+    # newline="\n" keeps output LF even on Windows -- the Minecraft
+    # importer expects plain LF text.
+    with tmp.open("w", encoding=encoding, newline="\n") as f:
+        f.write(text)
     tmp.replace(path)
+
+def safe_base_name(name: str) -> str:
+    """Make a base name safe as a folder/file name and fit the title budget."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return name[:MAX_BASE_NAME]
+
+def estimate_minecraft_pages(text: str, chars_per_page: int = MC_CHARS_PER_PAGE) -> int:
+    if not text:
+        return 0
+    return math.ceil(len(text) / max(1, chars_per_page))
+
+def estimate_minecraft_parts(text: str) -> tuple[int, int]:
+    """(pages, book parts) estimate for the downstream 100-pages-per-book split."""
+    pages = estimate_minecraft_pages(text)
+    parts = math.ceil(pages / MC_PAGES_PER_BOOK) if pages else 0
+    return pages, parts
 
 def next_volume_number(folder: Path, base_name: str) -> int:
     """Next free volume number for `Base VnP.txt`, based on the highest existing
@@ -735,7 +906,10 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
                 if len(custom_base) > MAX_BASE_NAME:
                     console.log(f"[bold bright_red]Error: name should not be more than {MAX_BASE_NAME} characters[/bold bright_red]")
                     continue
-                group_base_names[group_name] = custom_base
+                safe = safe_base_name(custom_base)
+                if safe != custom_base:
+                    console.log(f"[dim yellow]Using '{safe}' (removed characters unsafe in file names).[/dim yellow]")
+                group_base_names[group_name] = safe
                 break
     else:
         # Use the same base_name for all groups
@@ -829,6 +1003,8 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
             extracted_text = pdf_to_text(pdf_file)
             cleaned_text = clean_text(extracted_text)
             final_text = limit_blank_lines(cleaned_text, max_blank=1)
+            pages, parts = estimate_minecraft_parts(final_text)
+            console.log(f"[dim]~{pages} Minecraft page(s) -> {parts} book part(s)[/dim]")
 
             leftover = find_leftover_gutenberg_mentions(final_text)
             if leftover:

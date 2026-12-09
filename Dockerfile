@@ -5,10 +5,12 @@ FROM python:3.11-slim
 # - curl:  gutenberg_scraper.py shells out to curl for Gutendex (Cloudflare
 #          tarpits plain urllib there, see that script's docstring)
 # - ca-certificates: needed for both git+https and curl+https to trust certs
+# - tesseract-ocr: optional OCR fallback for image-only PDF pages
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         ca-certificates \
+        tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

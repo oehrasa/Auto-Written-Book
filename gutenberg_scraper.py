@@ -423,7 +423,10 @@ def run(args=None):
             if len(base_name) > conv.MAX_BASE_NAME:
                 console.log(f"[bold bright_red]Base name should not be more than {conv.MAX_BASE_NAME} characters[/bold bright_red]")
                 continue
-            group_base_names[group_name] = base_name
+            safe = conv.safe_base_name(base_name)
+            if safe != base_name:
+                console.log(f"[dim yellow]Using '{safe}' (removed characters unsafe in file names).[/dim yellow]")
+            group_base_names[group_name] = safe
             break
 
     downloaded_any = False
@@ -463,6 +466,8 @@ def run(args=None):
 
             cleaned = conv.clean_text(raw_text)
             final_text = conv.limit_blank_lines(cleaned, max_blank=1)
+            pages, parts = conv.estimate_minecraft_parts(final_text)
+            console.log(f"[dim]~{pages} Minecraft page(s) -> {parts} book part(s)[/dim]")
 
             leftover = conv.find_leftover_gutenberg_mentions(final_text)
             if leftover:

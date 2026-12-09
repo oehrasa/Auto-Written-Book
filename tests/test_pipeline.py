@@ -146,5 +146,56 @@ class ScraperHelperTests(unittest.TestCase):
         self.assertEqual(titles, ["Emma"])  # AND match, audio excluded
 
 
+class MinecraftGuardrailTests(unittest.TestCase):
+    def test_safe_base_name(self):
+        self.assertEqual(conv.safe_base_name("a/b:c"), "a_b_c")
+        self.assertEqual(conv.safe_base_name("  name.  "), "name")
+        self.assertEqual(len(conv.safe_base_name("x" * 40)), conv.MAX_BASE_NAME)
+
+    def test_page_and_part_estimates(self):
+        self.assertEqual(conv.estimate_minecraft_parts(""), (0, 0))
+        self.assertEqual(conv.estimate_minecraft_pages("x" * 255), 1)
+        self.assertEqual(conv.estimate_minecraft_pages("x" * 256), 2)
+        self.assertEqual(conv.estimate_minecraft_parts("x" * (255 * 100)), (100, 1))
+        self.assertEqual(conv.estimate_minecraft_parts("x" * (255 * 101)), (101, 2))
+
+    def test_atomic_write_keeps_lf(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "out.txt"
+            conv.atomic_write_text(path, "a\nb")
+            self.assertEqual(path.read_bytes(), b"a\nb")
+
+
+def _pdf_writer():
+    try:
+        from pypdf import PdfWriter
+    except ImportError:
+        from PyPDF2 import PdfWriter
+    return PdfWriter
+
+
+class PdfRobustnessTests(unittest.TestCase):
+    def test_encrypted_pdf_detected_and_opened_with_password(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "secret.pdf"
+            writer = _pdf_writer()()
+            writer.add_blank_page(width=72, height=72)
+            writer.encrypt("hunter2")
+            with path.open("wb") as f:
+                writer.write(f)
+
+            self.assertTrue(conv._is_encrypted(path))
+            original = conv.PDF_PASSWORD
+            conv.PDF_PASSWORD = "hunter2"
+            try:
+                with conv._open_pdfplumber(path) as pdf:
+                    self.assertEqual(len(pdf.pages), 1)
+            finally:
+                conv.PDF_PASSWORD = original
+
+    def test_ocr_skips_gracefully_when_unavailable(self):
+        self.assertEqual(conv._ocr_page_from_path(Path("does-not-exist.pdf"), 0), "")
+
+
 if __name__ == "__main__":
     unittest.main()
