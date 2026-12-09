@@ -529,7 +529,7 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
     publish_to_github(DATA_REPO_DIR)
 
 def main():
-    input_dir = (SCRIPT_DIR / "input_folder").resolve()
+    input_dir = input_folder.resolve()
     print(Panel.fit(rainbow("Oehrasa")))
     ensure_data_repo_exists()
     read_to_file()

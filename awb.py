@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Umbrella CLI for Auto-Written-Book.
+
+The original entry points (pdfcon.py, gutenberg_scraper.py,
+Backfill_gutenberg_metadata.py) still work; this just gives them one front
+door alongside the library/queue/health tools.
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+
+# --- commands ---------------------------------------------------------------
+def cmd_pdf(args):
+    import pdfcon
+
+    pdfcon.main()
+
+
+def cmd_gutenberg(args):
+    import gutenberg_scraper as gs
+
+    gs.run(gs.parse_args(args.rest))
+
+
+def cmd_backfill(args):
+    import Backfill_gutenberg_metadata as backfill
+
+    backfill.run()
+
+
+def cmd_health(args):
+    from booklib import health
+
+    checks = health.run_checks(network=args.network)
+    health.print_checks(checks)
+    return health.exit_code(checks)
+
+
+def cmd_config(args):
+    import json
+
+    from booklib import config, settings
+
+    if args.action == "path":
+        print(settings.user_config_path())
+    elif args.action == "init":
+        path = settings.write_default_config(Path(args.output) if args.output else settings.user_config_path())
+        print(f"Wrote {path}")
+    elif args.action == "show":
+        print(json.dumps(config.CONFIG, indent=2, default=str))
+
+
+def cmd_library(args):
+    from booklib import config, library
+
+    repo = config.DATA_REPO_DIR
+    if args.action == "list":
+        for book in library.list_books(repo):
+            print(f"{book.group}/{book.path.name}\t{book.title}\t{book.author}")
+    elif args.action == "search":
+        for book in library.search_books(args.query, repo):
+            print(f"{book.group}/{book.path.name}\t{book.title}\t{book.author}")
+    elif args.action == "delete":
+        path = Path(args.path)
+        if not path.is_absolute():
+            path = repo / path
+        if not args.yes:
+            answer = input(f"Delete {path}? [y/N] ").strip().lower()
+            if answer != "y":
+                print("Cancelled.")
+                return 0
+        backups = library.delete_book(path, repo, backup=not args.no_backup)
+        print(f"Deleted {path}")
+        for backup in backups:
+            print(f"  backup: {backup}")
+    elif args.action == "rename-group":
+        print(f"Renamed to {library.rename_group(args.old, args.new, repo)}")
+    elif args.action == "renumber":
+        for _, final in library.renumber_group(args.group, repo):
+            print(f"  -> {final.name}")
+    elif args.action == "rebuild-index":
+        count = library.rebuild_index(repo)
+        print(f"Wrote {count} book(s) to index.json")
+    return 0
+
+
+def cmd_queue(args):
+    from booklib import queue
+
+    import_queue = queue.ImportQueue()
+    if args.action == "add":
+        item = import_queue.add(args.kind, args.source, group=args.group, base=args.base)
+        print(f"{item['id']}  {item['status']}  {item['kind']}:{item['source']}")
+    elif args.action == "list":
+        for item in import_queue.items:
+            print(f"{item['id']}  {item['status']:<8} {item['kind']}:{item['source']}  {item.get('error') or ''}")
+    elif args.action == "run":
+        from booklib import queue_runner
+
+        if not import_queue.by_status(queue.PENDING):
+            print("Queue is empty.")
+            return 0
+        for item, path, error in queue_runner.run_pending(limit=args.limit):
+            print(f"{'ok  ' if path else 'fail'} {item['kind']}:{item['source']}  {path or error}")
+    elif args.action == "retry":
+        print(f"Reset {import_queue.retry_failed()} failed item(s) to pending.")
+    elif args.action == "clear":
+        print(f"Removed {import_queue.clear(queue.DONE)} completed item(s).")
+    return 0
+
+
+# --- parser -----------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="awb", description="Auto-Written-Book tools.")
+    parser.add_argument("--config", help="path to config.toml (overrides the default locations)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("pdf", help="convert PDFs from input_folder").set_defaults(func=cmd_pdf)
+
+    p = sub.add_parser("gutenberg", help="search/download Project Gutenberg")
+    p.add_argument("rest", nargs=argparse.REMAINDER, help="options passed to gutenberg_scraper.py")
+    p.set_defaults(func=cmd_gutenberg)
+
+    sub.add_parser("backfill", help="backfill metadata for old Gutenberg imports").set_defaults(func=cmd_backfill)
+
+    p = sub.add_parser("health", help="check the environment")
+    p.add_argument("--network", action="store_true", help="also test mirror connectivity")
+    p.set_defaults(func=cmd_health)
+
+    p = sub.add_parser("config", help="inspect or create configuration")
+    config_sub = p.add_subparsers(dest="action", required=True)
+    config_sub.add_parser("path", help="print the user config path")
+    init = config_sub.add_parser("init", help="write a commented default config")
+    init.add_argument("--output", help="where to write it (default: user config path)")
+    config_sub.add_parser("show", help="print the merged configuration")
+    p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("library", help="manage the published library")
+    lib = p.add_subparsers(dest="action", required=True)
+    lib.add_parser("list")
+    search = lib.add_parser("search")
+    search.add_argument("query")
+    delete = lib.add_parser("delete")
+    delete.add_argument("path")
+    delete.add_argument("--yes", action="store_true")
+    delete.add_argument("--no-backup", action="store_true")
+    rename = lib.add_parser("rename-group")
+    rename.add_argument("old")
+    rename.add_argument("new")
+    renumber = lib.add_parser("renumber")
+    renumber.add_argument("group")
+    lib.add_parser("rebuild-index")
+    p.set_defaults(func=cmd_library)
+
+    p = sub.add_parser("queue", help="persistent import queue")
+    q = p.add_subparsers(dest="action", required=True)
+    add = q.add_parser("add")
+    add.add_argument("kind", choices=["gutenberg", "pdf"])
+    add.add_argument("source")
+    add.add_argument("--group")
+    add.add_argument("--base")
+    q.add_parser("list")
+    q.add_parser("run")
+    q.add_parser("retry")
+    q.add_parser("clear")
+    p.set_defaults(func=cmd_queue)
+
+    return parser
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args, extra = build_parser().parse_known_args(argv)
+    # `awb gutenberg --query x` : argparse's REMAINDER doesn't capture a
+    # leading option, so forward whatever it left over to the scraper.
+    if extra:
+        if hasattr(args, "rest"):
+            args.rest = extra + args.rest
+        else:
+            build_parser().error(f"unrecognized arguments: {' '.join(extra)}")
+    if args.config:
+        # booklib reads this at import time; commands import lazily.
+        os.environ["AWB_CONFIG"] = args.config
+    result = args.func(args)
+    return int(result or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

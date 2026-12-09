@@ -173,6 +173,9 @@ def load_config(config_path=None) -> dict:
     """Merge every configuration layer into one dict."""
     merged = copy.deepcopy(_defaults())
 
+    if config_path is None:
+        config_path = os.environ.get("AWB_CONFIG")
+
     layers = [user_config_path(), REPO_ROOT / "config.toml"]
     if config_path:
         layers.append(Path(_expand_vars(str(config_path))).resolve())

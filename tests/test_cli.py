@@ -1,0 +1,97 @@
+"""Tests for the umbrella CLI and the queue runner."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import awb  # noqa: E402
+import gutenberg_scraper as gs  # noqa: E402
+from booklib import config, queue, queue_runner  # noqa: E402
+
+
+class CliTests(unittest.TestCase):
+    def test_every_subcommand_has_a_handler(self):
+        cases = (
+            ["pdf"],
+            ["backfill"],
+            ["health"],
+            ["config", "path"],
+            ["config", "show"],
+            ["library", "list"],
+            ["library", "search", "emma"],
+            ["library", "delete", "Group/x.txt", "--yes"],
+            ["library", "rename-group", "a", "b"],
+            ["library", "renumber", "a"],
+            ["library", "rebuild-index"],
+            ["queue", "add", "gutenberg", "158"],
+            ["queue", "list"],
+            ["queue", "run"],
+            ["queue", "retry"],
+            ["queue", "clear"],
+        )
+        for argv in cases:
+            namespace = awb.build_parser().parse_args(argv)
+            self.assertTrue(callable(namespace.func), argv)
+
+    def test_gutenberg_options_are_forwarded(self):
+        with patch("gutenberg_scraper.parse_args", return_value="PARSED") as parse_args, \
+                patch("gutenberg_scraper.run") as run:
+            awb.main(["gutenberg", "--query", "x"])
+        parse_args.assert_called_once_with(["--query", "x"])
+        run.assert_called_once_with("PARSED")
+
+    def test_config_path_command(self):
+        import io
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = awb.main(["config", "path"])
+        self.assertEqual(code, 0)
+        self.assertTrue(buffer.getvalue().strip().endswith("config.toml"))
+
+
+class QueueRunnerTests(unittest.TestCase):
+    def test_process_item_writes_book_and_marks_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "library"
+            repo.mkdir()
+            original_repo = gs.conv.DATA_REPO_DIR
+            gs.conv.DATA_REPO_DIR = repo
+            saved = []
+            try:
+                info = {"id": "158", "title": "Emma", "authors": [{"name": "Austen, Jane"}]}
+                with patch.object(gs, "catalog_lookup_by_id", return_value=info), \
+                        patch.object(gs, "download_text_trying_candidates", return_value="some book text " * 50), \
+                        patch.object(gs, "mark_saved", side_effect=saved.append):
+                    path = queue_runner.process_item({"id": "abc", "source": "158", "group": None, "base": None})
+            finally:
+                gs.conv.DATA_REPO_DIR = original_repo
+
+            self.assertTrue(path.exists())
+            self.assertEqual(path.parent.name, "Emma")
+            self.assertEqual(saved, ["158"])
+            self.assertEqual(gs.conv.read_book_metadata(path)["gutenberg_id"], "158")
+
+    def test_run_pending_records_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            original = config.STATE_DIR
+            config.STATE_DIR = Path(d)
+            try:
+                q = queue.ImportQueue()
+                q.add("gutenberg", "999")
+                with patch.object(queue_runner, "process_item", side_effect=RuntimeError("boom")):
+                    results = queue_runner.run_pending()
+                reloaded = queue.ImportQueue()
+            finally:
+                config.STATE_DIR = original
+
+            self.assertEqual(results[0][2], "boom")
+            self.assertEqual(reloaded.items[0]["status"], queue.FAILED)
+
+
+if __name__ == "__main__":
+    unittest.main()
