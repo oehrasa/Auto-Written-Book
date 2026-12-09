@@ -31,7 +31,6 @@ _BIDI_CHARS = {
 }
 
 _NARROW = set("il.,:;'!|")
-_ONE_PX_WIDE = set(" ")
 
 _CHAPTER_RE = re.compile(
     r"^\s*(?:chapter|part|book|volume|prologue|epilogue|interlude|afterword|"
@@ -44,50 +43,93 @@ _WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {
 }
 
 
-def char_width(ch: str) -> int:
-    """Rough advance width in pixels for Minecraft's default font."""
-    if unicodedata.east_asian_width(ch) in ("W", "F"):
-        return 12
-    if ch in _ONE_PX_WIDE:
+def _ascii_width(code: int) -> int:
+    ch = chr(code)
+    if ch == " ":
         return 4
     if ch in _NARROW:
         return 2
-    if ch in "mwMW@":
-        return 6
     return 6
 
 
+# Width lookups dominate validation, so ASCII is a table lookup and anything
+# else is cached the first time it's seen.
+_ASCII_WIDTHS = [_ascii_width(code) for code in range(128)]
+_UNICODE_WIDTH_CACHE: dict[str, int] = {}
+
+
+def char_width(ch: str) -> int:
+    """Rough advance width in pixels for Minecraft's default font."""
+    code = ord(ch)
+    if code < 128:
+        return _ASCII_WIDTHS[code]
+    width = _UNICODE_WIDTH_CACHE.get(ch)
+    if width is None:
+        width = 12 if unicodedata.east_asian_width(ch) in ("W", "F") else 6
+        _UNICODE_WIDTH_CACHE[ch] = width
+    return width
+
+
 def text_width(text: str) -> int:
-    return sum(char_width(ch) for ch in text)
+    # Fast path: ASCII-only text maps straight through the width table.
+    try:
+        return sum(map(_ASCII_WIDTHS.__getitem__, text.encode("ascii")))
+    except UnicodeEncodeError:
+        return sum(map(char_width, text))
 
 
 def wrap_line(line: str, max_width: int = MC_PAGE_MAX_WIDTH_PX) -> list[str]:
-    """Word-wrap one source line to the page width, hard-splitting long words."""
+    """Word-wrap one source line to the page width, hard-splitting long words.
+
+    Width is accumulated as we go; the old version re-measured the whole
+    growing candidate string for every word (O(n^2) per line).
+    """
     if not line:
         return [""]
     out: list[str] = []
-    current = ""
+    current: list[str] = []
+    current_width = 0
+
     for word in line.split(" "):
-        candidate = word if not current else current + " " + word
-        if text_width(candidate) <= max_width:
-            current = candidate
+        # Match the old string-based behavior: empty words before any real
+        # content collapse away instead of accumulating separator width.
+        if not word and not any(current):
             continue
+        word_width = text_width(word)
+        separator = char_width(" ") if current else 0
+        if current_width + separator + word_width <= max_width:
+            current.append(word)
+            current_width += separator + word_width
+            continue
+
         if current:
-            out.append(current)
-            current = ""
-        while text_width(word) > max_width:
-            take = ""
+            out.append(" ".join(current))
+            current = []
+            current_width = 0
+
+        # A single word wider than the page is split by characters.
+        while word_width > max_width:
+            take: list[str] = []
+            take_width = 0
             for ch in word:
-                if text_width(take + ch) > max_width:
+                width = char_width(ch)
+                if take_width + width > max_width:
                     break
-                take += ch
+                take.append(ch)
+                take_width += width
             if not take:
-                take = word[0]
-            out.append(take)
+                take = [word[0]]
+                take_width = char_width(word[0])
+            out.append("".join(take))
             word = word[len(take):]
-        current = word
+            word_width -= take_width
+
+        if word:
+            current = [word]
+            current_width = word_width
+
     if current or not out:
-        out.append(current)
+        out.append(" ".join(current))
     return out
 
 
@@ -171,19 +213,9 @@ def _text_issues(text: str) -> list[Issue]:
         issues.append(Issue("error", "empty", "Text is empty."))
         return issues
 
-    bad_controls = 0
-    bidi = 0
-    replacement = 0
-    for ch in text:
-        code = ord(ch)
-        if ch in "\n\t":
-            continue
-        if ch in _BIDI_CHARS:
-            bidi += 1
-        elif code < 32 or 0x7F <= code <= 0x9F:
-            bad_controls += 1
-        elif ch == "\uFFFD":
-            replacement += 1
+    bad_controls = len(re.findall(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text))
+    bidi = sum(text.count(ch) for ch in _BIDI_CHARS)
+    replacement = text.count("\uFFFD")
 
     if bad_controls:
         issues.append(Issue("error", "control-chars", f"{bad_controls} control character(s) found."))

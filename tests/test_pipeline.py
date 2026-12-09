@@ -219,12 +219,15 @@ class PdfRobustnessTests(unittest.TestCase):
             def render(self, scale=2):
                 return FakeBitmap()
 
+        original_status = conv._OCR_STATUS
         original = pytesseract.image_to_string
+        conv._OCR_STATUS = True  # pretend tesseract is installed
         pytesseract.image_to_string = lambda image: "OCR TEXT"
         try:
             self.assertEqual(conv._ocr_page_image(FakePage(), 1), "OCR TEXT")
         finally:
             pytesseract.image_to_string = original
+            conv._OCR_STATUS = original_status
 
     def test_ocr_returns_empty_when_render_fails(self):
         class BrokenPage:

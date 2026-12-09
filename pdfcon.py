@@ -8,6 +8,7 @@ now also builds/publishes index.json so the BookImporter module can fetch the
 library remotely over GitHub Pages instead of needing the .txt files locally.
 """
 import os
+import shutil
 
 from rich import print
 from rich.panel import Panel
@@ -39,6 +40,7 @@ from booklib.manifest import (
     read_book_metadata, build_manifest, write_manifest,
 )
 from booklib.gitpub import git_publish, publish_to_github
+from booklib.parallel import extract_many
 
 list_of_item = []
 ENABLE_DECODING = False  # set True to enable auto-decoding or False & will skips decoding
@@ -49,6 +51,9 @@ ENABLE_DECODING = False  # set True to enable auto-decoding or False & will skip
 EXTRACTOR = os.environ.get("PDFCON_EXTRACTOR", "plumber").strip().lower()
 PDF_PASSWORD = os.environ.get("PDFCON_PDF_PASSWORD")
 OCR_ENABLED = os.environ.get("PDFCON_OCR", "1").strip().lower() not in ("0", "false", "no")
+QUIET = False  # suppress per-page output (set by parallel workers)
+_OCR_STATUS = None  # None = unchecked, True/False = tesseract available?
+_OCR_WARNED = False
 
 # pdfcon doubles as the compatibility facade for the booklib package --
 # gutenberg_scraper.py and Backfill_gutenberg_metadata.py import these
@@ -148,6 +153,8 @@ def _prompt_password(pdf_path):
     """PDF_PASSWORD if set, else asks once. Returns None when the user gives up."""
     if PDF_PASSWORD:
         return PDF_PASSWORD
+    if QUIET:
+        raise RuntimeError(f"{pdf_path.name} is password-protected and no password was configured")
     password = console.input(
         f"[#fee048]{pdf_path.name}[/#fee048] is password-protected. "
         "Password ([bright_yellow]blank = skip[/bright_yellow]): "
@@ -178,11 +185,20 @@ def _finalize_page_text(page_text):
 
 def _ocr_page_image(page, page_num):
     """OCR a rendered pypdfium2 page, if pytesseract + tesseract are installed."""
-    try:
-        import pytesseract
-    except ImportError:
+    global _OCR_STATUS, _OCR_WARNED
+    if _OCR_STATUS is None:
+        try:
+            import pytesseract  # noqa: F401
+            _OCR_STATUS = shutil.which("tesseract") is not None
+        except ImportError:
+            _OCR_STATUS = False
+    if not _OCR_STATUS:
+        if not _OCR_WARNED and OCR_ENABLED and not QUIET:
+            console.log("[dim yellow]OCR skipped: tesseract is not installed.[/dim yellow]")
+            _OCR_WARNED = True
         return ""
     try:
+        import pytesseract
         bitmap = page.render(scale=2)
         try:
             image = bitmap.to_pil()
@@ -190,7 +206,8 @@ def _ocr_page_image(page, page_num):
             bitmap.close()
         return pytesseract.image_to_string(image)
     except Exception as e:
-        console.log(f"[dim yellow]OCR failed on page {page_num}: {e}[/dim yellow]")
+        if not QUIET:
+            console.log(f"[dim yellow]OCR failed on page {page_num}: {e}[/dim yellow]")
         return ""
 
 def _ocr_page_from_path(pdf_path, page_index):
@@ -219,10 +236,11 @@ def _pdf_to_text_plumber(pdf_path):
     try:
         with _open_pdfplumber(pdf_path) as pdf:
             pdf_name = pdf_path.name
-            print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42]")
+            if not QUIET:
+                print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42]")
 
             total_pages = len(pdf.pages)
-            with Progress() as progress:
+            with Progress(disable=QUIET) as progress:
                 task = progress.add_task(f"[#9B59B6]Pages[/#9B59B6] [#e0160c]From[/#e0160c] [#39FF14]{pdf_name}[/#39FF14]", total=total_pages)
 
                 for page_num in range(1, total_pages + 1):
@@ -265,7 +283,8 @@ def _pdf_to_text_plumber(pdf_path):
                     if page_text:
                         text += page_text + "\n\n"
                     else:
-                        print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
+                        if not QUIET:
+                            print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
 
                     progress.update(task, advance=1)
 
@@ -321,8 +340,9 @@ def pdf_to_text_pdfium(pdf_path):
     try:
         total_pages = len(doc)
         pdf_name = pdf_path.name
-        print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42] [dim](pdfium)[/dim]")
-        with Progress() as progress:
+        if not QUIET:
+            print(f"[#fee048]Extracting[/#fee048]: [#FF8C42]{pdf_name}[/#FF8C42] [dim](pdfium)[/dim]")
+        with Progress(disable=QUIET) as progress:
             task = progress.add_task(f"[#9B59B6]Pages[/#9B59B6] [#e0160c]From[/#e0160c] [#39FF14]{pdf_name}[/#39FF14]", total=total_pages)
             for page_num in range(total_pages):
                 page = doc[page_num]
@@ -340,7 +360,8 @@ def pdf_to_text_pdfium(pdf_path):
                     if page_text:
                         text += page_text + "\n\n"
                     else:
-                        print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num + 1}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
+                        if not QUIET:
+                            print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num + 1}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
                 finally:
                     page.close()
                 progress.update(task, advance=1)
@@ -478,7 +499,17 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
     else:
         console.log("[#ee243e]Conversion is [strike]cancelled[/strike] by user[/#ee243e]")
         return
-        
+
+    # Optional parallel extraction (AWB_WORKERS>1): do the slow PDF work up
+    # front, then write files in exactly the same order as before.
+    extracted = {}
+    workers = int(os.environ.get("AWB_WORKERS", "1") or "1")
+    if workers > 1:
+        pending = [pdf for pdfs in groups.values() for pdf in pdfs if pdf.name not in list_of_item]
+        if len(pending) > 1:
+            console.log(f"[dim]Extracting {len(pending)} PDF(s) with {workers} worker(s)...[/dim]")
+            extracted = extract_many(pending, workers=workers)
+
     for group_name, group_pdfs in groups.items():
         output_path = DATA_REPO_DIR / group_name
         output_path.mkdir(parents=True, exist_ok=True)
@@ -502,7 +533,7 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
 
             print(f"[italic #314fdd]Converting[/italic #314fdd] '[#FF8C42]{pdf_file.name}[/#FF8C42]' [#2042a3]to[/#2042a3] '[#00D9FF]{txt_filename}[/#00D9FF]'")
 
-            extracted_text = pdf_to_text(pdf_file)
+            extracted_text = extracted.get(pdf_file) or pdf_to_text(pdf_file)
             cleaned_text = clean_text(extracted_text)
             final_text = limit_blank_lines(cleaned_text, max_blank=1)
             report = validate_text(final_text)

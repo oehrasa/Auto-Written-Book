@@ -93,6 +93,9 @@ Windows.
 python -m unittest discover -s tests
 ```
 
+Performance notes and the benchmark harness are documented in
+[BENCHMARKS.md](BENCHMARKS.md) (`python benchmarks/bench.py`).
+
 ## Submitting a book to the Ashurbanipal library
 
 > This is the section you were looking for. The same rules also live in

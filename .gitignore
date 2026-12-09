@@ -25,3 +25,6 @@ config.toml
 build/
 dist/
 *.egg-info/
+
+# Benchmark output (machine-specific)
+benchmarks/results/
