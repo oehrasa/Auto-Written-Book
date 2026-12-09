@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pdfcon as conv
 import gutenberg_scraper as gs
+from booklib import cache
 from rich.panel import Panel
 
 console = conv.console
@@ -52,6 +53,11 @@ def already_annotated_gutenberg_ids(repo_root: Path) -> set[str]:
 def fetch_by_gutendex_id(gid: str) -> dict | None:
     """Direct ID lookup via Gutendex's `ids=` filter, routed through curl (see gutenberg_scrapper.py's
     _get_via_curl -- Gutendex is fronted by Cloudflare and tarpits plain urllib requests)."""
+    id_cache = cache.get_cache("gutendex_id", ttl_seconds=30 * 86400)
+    cached = id_cache.get(gid)
+    if cached is not None:
+        return cached
+
     url = f"{gs.GUTENDEX_BASE}?ids={gid}"
     try:
         raw = gs._get_via_curl(url, timeout=gs.GUTENDEX_TIMEOUT)
@@ -59,7 +65,10 @@ def fetch_by_gutendex_id(gid: str) -> dict | None:
         raw = gs._get_with_retries(url, timeout=gs.GUTENDEX_TIMEOUT, retries=2)
     data = json.loads(raw.decode("utf-8"))
     results = data.get("results", [])
-    return results[0] if results else None
+    result = results[0] if results else None
+    if result:
+        id_cache.set(gid, result)
+    return result
 
 
 def fetch_by_catalog_id(gid: str) -> dict | None:

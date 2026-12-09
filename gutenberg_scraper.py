@@ -70,6 +70,7 @@ import urllib.parse
 from pathlib import Path
 
 import pdfcon as conv
+from booklib import cache
 from rich.table import Table
 
 console = conv.console
@@ -83,13 +84,13 @@ _GUTENDEX_RETRY_AFTER = 0.0  # per-process backoff after a Gutendex failure
 # tools are asked to use a mirror rather than www.gutenberg.org directly.
 # https://www.gutenberg.org/MIRRORS.ALL has the full current list if this
 # one is ever slow/down; swap it here rather than editing calls below.
-MIRROR_HOST = "gutenberg.pglaf.org"
+MIRROR_HOST = conv.MIRROR_HOST
 
 # Official offline catalog, per https://www.gutenberg.org/ebooks/offline_catalogs.html
 # alternative to search/scraping. Used as a fallback if Gutendex is down.
 CATALOG_URL = f"https://{MIRROR_HOST}/cache/epub/feeds/pg_catalog.csv.gz"
-CATALOG_CACHE = conv.SCRIPT_DIR / "pg_catalog_cache.csv"
-CATALOG_DB = conv.SCRIPT_DIR / "pg_catalog.sqlite"
+CATALOG_CACHE = conv.CATALOG_CACHE_PATH
+CATALOG_DB = conv.CATALOG_DB_PATH
 CATALOG_MAX_AGE_DAYS = 7
 CATALOG_MAX_RESULTS = 25
 
@@ -162,7 +163,7 @@ def _get_via_curl(url: str, timeout: int) -> bytes:
     return result.stdout
 
 
-def search_gutendex(query: str, max_results: int = CATALOG_MAX_RESULTS) -> list[dict]:
+def search_gutendex(query: str, max_results: int = CATALOG_MAX_RESULTS, language: str | None = None) -> list[dict]:
     """Query Gutendex, following its `next` links until max_results or the end.
 
     The API is paginated (~32/page); the old code only ever read page 1.
@@ -179,6 +180,8 @@ def search_gutendex(query: str, max_results: int = CATALOG_MAX_RESULTS) -> list[
     try:
         while len(results) < max_results:
             url = f"{GUTENDEX_BASE}?search={urllib.parse.quote(query)}&page={page}"
+            if language:
+                url += f"&languages={urllib.parse.quote(language)}"
             try:
                 raw = _get_via_curl(url, timeout=GUTENDEX_TIMEOUT)
             except FileNotFoundError:
@@ -428,17 +431,29 @@ def run(args=None):
     if not query:
         return
 
+    language = args.language if args else None
+
     console.log(f"[dim]Searching Gutendex for[/dim] '{query}'...")
     results = None
     source = None
     try:
-        results = search_gutendex(query)
+        # Cache successful searches -- Gutendex is flaky and the same query is
+        # often repeated while browsing.
+        search_cache = cache.get_cache("gutendex")
+        cache_key = f"search|{query}|{language}|{CATALOG_MAX_RESULTS}"
+        results = search_cache.get(cache_key)
+        if results is None:
+            results = search_gutendex(query, language=language)
+            if results:
+                search_cache.set(cache_key, results)
+        else:
+            console.log("[dim]Using cached Gutendex results.[/dim]")
         source = "gutendex"
     except Exception as e:
         console.log(f"[bold dark_red]Gutendex search failed:[/bold dark_red] {e}")
         console.log("[dim]Falling back to the official offline catalog...[/dim]")
         try:
-            results = search_catalog_offline(query)
+            results = search_catalog_offline(query, language=language)
             source = "catalog"
         except Exception as e2:
             console.log(f"[bold dark_red]Catalog fallback also failed:[/bold dark_red] {e2}")
@@ -619,6 +634,7 @@ def parse_args(argv=None):
     )
     parser.add_argument("--query", help="search term; skips the interactive search prompt")
     parser.add_argument("--pick", help="comma-separated result numbers to download")
+    parser.add_argument("--language", help="filter by language code (e.g. en, fr)")
     parser.add_argument("--group", help="group/series folder name (default: auto-detect per title)")
     parser.add_argument("--base", help=f"base file name for every group (max {conv.MAX_BASE_NAME} chars)")
     parser.add_argument("--yes", action="store_true", help="save even when leftover Gutenberg mentions are found")

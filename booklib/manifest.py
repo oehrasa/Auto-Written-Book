@@ -60,6 +60,9 @@ def read_book_metadata(txt_path: Path) -> dict:
     except Exception:
         return {}
 
+RESERVED_DIRS = {"submissions", "backups", "tools", ".github"}
+
+
 def build_manifest(repo_root: Path) -> list[dict]:
     """
     Walks the group folders under repo_root and rebuilds the manifest from
@@ -75,7 +78,7 @@ def build_manifest(repo_root: Path) -> list[dict]:
     entries = []
     if not repo_root.exists():
         return entries
-    for group_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and not p.name.startswith('.')):
+    for group_dir in sorted(p for p in repo_root.iterdir() if p.is_dir() and not p.name.startswith('.') and p.name not in RESERVED_DIRS):
         for txt_file in sorted(group_dir.glob("*.txt")):
             relative = f"{group_dir.name}/{txt_file.name}"
             url = f"{GITHUB_PAGES_BASE}/{quote(relative)}"

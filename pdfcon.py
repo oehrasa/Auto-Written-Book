@@ -17,10 +17,12 @@ from rich.progress import Progress
 import pdfplumber
 
 from booklib.config import (
-    SCRIPT_DIR, input_folder, MAX_BASE_NAME, SAVED_LIST_PATH,
+    SCRIPT_DIR, input_folder, MAX_BASE_NAME, MAX_GROUP_NAME, SAVED_LIST_PATH,
     MC_PAGES_PER_BOOK, MC_CHARS_PER_PAGE,
     GITHUB_USER, GITHUB_REPO, GITHUB_BRANCH, GITHUB_PAGES_BASE,
     DATA_REPO_DIR, MANIFEST_PATH,
+    STATE_DIR, MINECRAFT_BOOKS, CATALOG_CACHE_PATH, CATALOG_DB_PATH, MIRROR_HOST,
+    SUBMISSION_REPO, SUBMISSION_BASE_BRANCH,
 )
 from booklib.ui import console, rainbow, ensure_data_repo_exists
 from booklib.text_clean import (
@@ -56,6 +58,8 @@ __all__ = [
     "MC_PAGES_PER_BOOK", "MC_CHARS_PER_PAGE",
     "GITHUB_USER", "GITHUB_REPO", "GITHUB_BRANCH", "GITHUB_PAGES_BASE",
     "DATA_REPO_DIR", "MANIFEST_PATH",
+    "MAX_GROUP_NAME", "STATE_DIR", "MINECRAFT_BOOKS", "CATALOG_CACHE_PATH",
+    "CATALOG_DB_PATH", "MIRROR_HOST", "SUBMISSION_REPO", "SUBMISSION_BASE_BRANCH",
     "console", "rainbow", "ensure_data_repo_exists",
     "decode_with_shift", "auto_detect_shift", "is_text_broken", "reconstruct_from_words",
     "fix_glued_words", "remove_gutenberg_boilerplate", "find_leftover_gutenberg_mentions",
