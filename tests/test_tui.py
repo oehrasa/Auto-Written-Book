@@ -1,7 +1,12 @@
 """Pilot tests for the Textual TUI (no network, no real library)."""
+import logging
 import sys
 import unittest
 from pathlib import Path
+
+# unittest's async runner enables asyncio debug mode, which logs every slow
+# callback. The TUI tests are intentionally chatty; keep the output readable.
+logging.getLogger("asyncio").setLevel(logging.WARNING)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

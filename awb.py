@@ -30,6 +30,46 @@ def cmd_backfill(args):
     backfill.run()
 
 
+def cmd_import(args):
+    from booklib import config, dedupe, formats, library, manifest, notify
+    from booklib.naming import suggest_base_name
+    from booklib.text_clean import derive_group_name
+
+    path = Path(args.path)
+    if not path.exists():
+        print(f"Not found: {path}")
+        return 1
+
+    text = formats.import_text(path)
+    report = dedupe.duplicate_report(text, path.stem, config.DATA_REPO_DIR)
+    if not args.force:
+        if report["exact"]:
+            print(f"Already in the library: {report['exact'][0]} (use --force to add anyway)")
+            return 1
+        if report["similar"]:
+            score, match = report["similar"][0]
+            print(f"Similar book exists: {match} (match {score:.2f}; use --force to add anyway)")
+            return 1
+
+    group = args.group or derive_group_name(path.stem)
+    base = args.base or suggest_base_name(path.stem)
+    output_dir = config.DATA_REPO_DIR / group
+    output_dir.mkdir(parents=True, exist_ok=True)
+    volume = manifest.next_volume_number(output_dir, base)
+    target = output_dir / f"{base} V{volume}P.txt"
+
+    manifest.atomic_write_text(target, text)
+    manifest.write_book_metadata(target, {
+        "source": "file",
+        "title": path.stem,
+        "content_sha256": report["content_sha256"],
+    })
+    count = library.rebuild_index()
+    print(f"Imported {target} ({count} books in index.json)")
+    notify.notify("Auto-Written-Book", f"Imported {target.name}")
+    return 0
+
+
 def cmd_health(args):
     from booklib import health
 
@@ -104,6 +144,9 @@ def cmd_queue(args):
             return 0
         for item, path, error in queue_runner.run_pending(limit=args.limit):
             print(f"{'ok  ' if path else 'fail'} {item['kind']}:{item['source']}  {path or error}")
+        from booklib import notify
+
+        notify.notify("Auto-Written-Book", "Queue run finished")
     elif args.action == "retry":
         print(f"Reset {import_queue.retry_failed()} failed item(s) to pending.")
     elif args.action == "clear":
@@ -130,6 +173,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_gutenberg)
 
     sub.add_parser("backfill", help="backfill metadata for old Gutenberg imports").set_defaults(func=cmd_backfill)
+
+    p = sub.add_parser("import", help="import EPUB/Markdown/TXT into the library")
+    p.add_argument("path")
+    p.add_argument("--group")
+    p.add_argument("--base")
+    p.add_argument("--force", action="store_true", help="add even if a duplicate looks likely")
+    p.set_defaults(func=cmd_import)
 
     p = sub.add_parser("health", help="check the environment")
     p.add_argument("--network", action="store_true", help="also test mirror connectivity")
