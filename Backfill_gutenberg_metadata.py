@@ -54,9 +54,9 @@ def fetch_by_gutendex_id(gid: str) -> dict | None:
     _get_via_curl -- Gutendex is fronted by Cloudflare and tarpits plain urllib requests)."""
     url = f"{gs.GUTENDEX_BASE}?ids={gid}"
     try:
-        raw = gs._get_via_curl(url, timeout=20)
+        raw = gs._get_via_curl(url, timeout=gs.GUTENDEX_TIMEOUT)
     except FileNotFoundError:
-        raw = gs._get_with_retries(url, timeout=20, retries=2)
+        raw = gs._get_with_retries(url, timeout=gs.GUTENDEX_TIMEOUT, retries=2)
     data = json.loads(raw.decode("utf-8"))
     results = data.get("results", [])
     return results[0] if results else None

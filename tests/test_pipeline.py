@@ -201,6 +201,68 @@ class PdfRobustnessTests(unittest.TestCase):
     def test_ocr_skips_gracefully_when_unavailable(self):
         self.assertEqual(conv._ocr_page_from_path(Path("does-not-exist.pdf"), 0), "")
 
+    def test_ocr_plumbing_with_mocked_engine(self):
+        import pytesseract
+
+        class FakeBitmap:
+            def to_pil(self):
+                return object()
+
+            def close(self):
+                pass
+
+        class FakePage:
+            def render(self, scale=2):
+                return FakeBitmap()
+
+        original = pytesseract.image_to_string
+        pytesseract.image_to_string = lambda image: "OCR TEXT"
+        try:
+            self.assertEqual(conv._ocr_page_image(FakePage(), 1), "OCR TEXT")
+        finally:
+            pytesseract.image_to_string = original
+
+    def test_ocr_returns_empty_when_render_fails(self):
+        class BrokenPage:
+            def render(self, scale=2):
+                raise RuntimeError("render failed")
+
+        self.assertEqual(conv._ocr_page_image(BrokenPage(), 1), "")
+
+
+    def test_gutendex_failure_backs_off_for_the_process(self):
+        original_fetch = gs._get_via_curl
+        original_retry = gs._GUTENDEX_RETRY_AFTER
+        gs._GUTENDEX_RETRY_AFTER = 0.0
+        calls = []
+
+        def boom(url, timeout):
+            calls.append(url)
+            raise RuntimeError("gutendex down")
+
+        gs._get_via_curl = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                gs.search_gutendex("x")
+            with self.assertRaises(RuntimeError):
+                gs.search_gutendex("x")
+        finally:
+            gs._get_via_curl = original_fetch
+            gs._GUTENDEX_RETRY_AFTER = original_retry
+        self.assertEqual(len(calls), 1)  # second call short-circuits
+
+    def test_gutendex_invalid_json_is_a_clear_error(self):
+        original_fetch = gs._get_via_curl
+        original_retry = gs._GUTENDEX_RETRY_AFTER
+        gs._GUTENDEX_RETRY_AFTER = 0.0
+        gs._get_via_curl = lambda url, timeout: b"<html>challenge</html>"
+        try:
+            with self.assertRaisesRegex(RuntimeError, "invalid JSON"):
+                gs.search_gutendex("x")
+        finally:
+            gs._get_via_curl = original_fetch
+            gs._GUTENDEX_RETRY_AFTER = original_retry
+
 
 if __name__ == "__main__":
     unittest.main()

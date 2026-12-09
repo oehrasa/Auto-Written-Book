@@ -76,6 +76,8 @@ console = conv.console
 rainbow = conv.rainbow
 
 GUTENDEX_BASE = "https://gutendex.com/books"
+GUTENDEX_TIMEOUT = 10  # seconds; when it's down it tarpits rather than erroring fast
+_GUTENDEX_RETRY_AFTER = 0.0  # per-process backoff after a Gutendex failure
 
 # See https://www.gutenberg.org/policy/terms_of_use.html | automated
 # tools are asked to use a mirror rather than www.gutenberg.org directly.
@@ -164,25 +166,39 @@ def search_gutendex(query: str, max_results: int = CATALOG_MAX_RESULTS) -> list[
     """Query Gutendex, following its `next` links until max_results or the end.
 
     The API is paginated (~32/page); the old code only ever read page 1.
+    After a failure, later calls in the same process skip it for a few
+    minutes instead of paying the timeout again -- the offline catalog
+    fallback handles the search meanwhile.
     """
+    global _GUTENDEX_RETRY_AFTER
+    if time.time() < _GUTENDEX_RETRY_AFTER:
+        raise RuntimeError("Gutendex failed recently; using the offline catalog instead.")
+
     results: list[dict] = []
     page = 1
-    while len(results) < max_results:
-        url = f"{GUTENDEX_BASE}?search={urllib.parse.quote(query)}&page={page}"
-        try:
-            raw = _get_via_curl(url, timeout=20)
-        except FileNotFoundError:
-            # No curl on this machine then fall back to urllib, even though
-            # it's the one known to get tarpitted by Cloudflare here, so a
-            # missing curl install doesn't crash the whole search.
-            console.log("[dim yellow]curl not found, using urllib for Gutendex (may hang/timeout behind Cloudflare)...[/dim yellow]")
-            raw = _get_with_retries(url, timeout=20, retries=2)
-        data = json.loads(raw.decode("utf-8"))
-        page_results = data.get("results", [])
-        results.extend(page_results)
-        if not page_results or not data.get("next"):
-            break
-        page += 1
+    try:
+        while len(results) < max_results:
+            url = f"{GUTENDEX_BASE}?search={urllib.parse.quote(query)}&page={page}"
+            try:
+                raw = _get_via_curl(url, timeout=GUTENDEX_TIMEOUT)
+            except FileNotFoundError:
+                # No curl on this machine then fall back to urllib, even though
+                # it's the one known to get tarpitted by Cloudflare here, so a
+                # missing curl install doesn't crash the whole search.
+                console.log("[dim yellow]curl not found, using urllib for Gutendex (may hang/timeout behind Cloudflare)...[/dim yellow]")
+                raw = _get_with_retries(url, timeout=GUTENDEX_TIMEOUT, retries=2)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise RuntimeError(f"Gutendex returned invalid JSON: {e}") from e
+            page_results = data.get("results", [])
+            results.extend(page_results)
+            if not page_results or not data.get("next"):
+                break
+            page += 1
+    except Exception:
+        _GUTENDEX_RETRY_AFTER = time.time() + 300
+        raise
     return results[:max_results]
 
 

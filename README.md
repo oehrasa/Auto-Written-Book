@@ -61,7 +61,7 @@ python -m unittest discover -s tests
 ## Dependencies
 | Library | Version |
 |---|---|
-| Python | ≥ 3.8 |
+| Python | ≥ 3.10 |
 | rich | ≥ 13.0.0 |
 | pdfplumber | ≥ 0.9.0 |
 | pypdf | ≥ 5.0.0 (PyPDF2 still works as a fallback) |
