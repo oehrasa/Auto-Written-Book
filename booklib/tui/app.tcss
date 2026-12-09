@@ -1,0 +1,30 @@
+Screen {
+    layout: vertical;
+}
+
+TabbedContent {
+    height: 1fr;
+}
+
+DataTable {
+    height: 1fr;
+    border: round $primary;
+}
+
+.buttons {
+    height: auto;
+    padding: 1 0;
+}
+
+Input {
+    margin: 1 0 0 0;
+}
+
+Button {
+    margin: 0 1 0 0;
+}
+
+#pdf-status, #search-status, #queue-status, #publish-status {
+    padding: 1 0;
+    color: $text-muted;
+}

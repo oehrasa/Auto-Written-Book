@@ -111,6 +111,12 @@ def cmd_queue(args):
     return 0
 
 
+def cmd_tui(args):
+    from booklib.tui.app import BookApp
+
+    BookApp().run()
+
+
 # --- parser -----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="awb", description="Auto-Written-Book tools.")
@@ -166,6 +172,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_parser("retry")
     q.add_parser("clear")
     p.set_defaults(func=cmd_queue)
+
+    sub.add_parser("tui", help="interactive terminal UI").set_defaults(func=cmd_tui)
 
     return parser
 
