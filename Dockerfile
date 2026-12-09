@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Code only. Everything that changes at runtime (PDFs, the Ashurbanipal
 # clone, Saved_list.txt, Saved_gutenberg_list.txt, pg_catalog_cache.csv)
 # is bind-mounted in via docker-compose.yml, not baked into the image.
-COPY pdfcon.py gutenberg_scraper.py Backfill_gutenberg_metadata.py ./
+COPY pdfcon.py gutenberg_scraper.py Backfill_gutenberg_metadata.py awb.py ./
 COPY booklib ./booklib
 
 # Run as a non-root user. UID 1000 matches the host user so the

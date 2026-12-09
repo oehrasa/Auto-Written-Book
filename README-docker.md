@@ -62,10 +62,14 @@ All three are interactive (`console.input()` prompts), so always use
 `run`, not `up`, and keep stdin attached:
 
 ```bash
-docker compose run --rm converter python pdfcon.py
-docker compose run --rm converter python gutenberg_scraper.py
-docker compose run --rm converter python Backfill_gutenberg_metadata.py
+docker compose run --rm converter pdfcon.py
+docker compose run --rm converter gutenberg_scraper.py
+docker compose run --rm converter Backfill_gutenberg_metadata.py
+docker compose run --rm converter awb.py tui
 ```
+
+(The image's entrypoint is `python`, so just pass the script name and its
+arguments.)
 
 ## Notes
 
