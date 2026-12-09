@@ -231,11 +231,12 @@ def build_split_plan(
         if ideal_end < total:
             candidates = [p for p in chapter_pages if start < p <= ideal_end]
             if candidates:
-                end = candidates[0] - 1
-                cut = True
-                if end < start:  # chapter starts at the very first page
-                    end = ideal_end
-                    cut = False
+                latest = candidates[-1]
+                # Cut before the *latest* chapter that still fits, but only
+                # if that doesn't leave a mostly-empty book behind.
+                if latest - start >= pages_per_book * 0.5:
+                    end = latest - 1
+                    cut = True
         chapters = [chapter_pages[p] for p in sorted(chapter_pages) if start <= p <= end]
         parts.append(SplitPart(len(parts) + 1, start, end, chapters, cut))
         start = end + 1

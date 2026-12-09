@@ -72,12 +72,19 @@ class ValidateTests(unittest.TestCase):
 
     def test_split_plan_cuts_before_chapter(self):
         pages = [f"page {i}" for i in range(250)]
-        pages[49] = "CHAPTER TWO\npage 50"
-        pages[149] = "CHAPTER THREE\npage 150"
+        pages[89] = "CHAPTER TWO\npage 90"
+        pages[179] = "CHAPTER THREE\npage 180"
         plan = validate.build_split_plan(pages, pages_per_book=100)
-        self.assertEqual(plan[0].end_page, 49)
+        self.assertEqual(plan[0].end_page, 89)
         self.assertTrue(plan[0].cut_at_chapter)
-        self.assertEqual(plan[1].start_page, 50)
+        self.assertEqual(plan[1].start_page, 90)
+
+    def test_split_plan_ignores_early_chapter(self):
+        pages = [f"page {i}" for i in range(150)]
+        pages[9] = "CHAPTER TWO\npage 10"
+        plan = validate.build_split_plan(pages, pages_per_book=100)
+        self.assertEqual(plan[0].end_page, 100)
+        self.assertFalse(plan[0].cut_at_chapter)
 
     def test_path_component_windows_rules(self):
         self.assertTrue(validate.validate_path_component("CON"))

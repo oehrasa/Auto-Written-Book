@@ -432,32 +432,45 @@ def run(args=None):
         return
 
     language = args.language if args else None
+    preferred = args.source if args else "auto"
 
-    console.log(f"[dim]Searching Gutendex for[/dim] '{query}'...")
-    results = None
-    source = None
-    try:
-        # Cache successful searches -- Gutendex is flaky and the same query is
-        # often repeated while browsing.
+    def search_catalog():
+        return search_catalog_offline(query, language=language)
+
+    def search_gutendex_cached():
         search_cache = cache.get_cache("gutendex")
         cache_key = f"search|{query}|{language}|{CATALOG_MAX_RESULTS}"
-        results = search_cache.get(cache_key)
-        if results is None:
-            results = search_gutendex(query, language=language)
-            if results:
-                search_cache.set(cache_key, results)
-        else:
+        cached = search_cache.get(cache_key)
+        if cached is not None:
             console.log("[dim]Using cached Gutendex results.[/dim]")
-        source = "gutendex"
-    except Exception as e:
-        console.log(f"[bold dark_red]Gutendex search failed:[/bold dark_red] {e}")
-        console.log("[dim]Falling back to the official offline catalog...[/dim]")
+            return cached
+        found = search_gutendex(query, language=language)
+        if found:
+            search_cache.set(cache_key, found)
+        return found
+
+    results = None
+    source = None
+    # The offline catalog is fast (~0.1s) and complete; Gutendex is flaky and
+    # can stall for the whole timeout. Prefer the catalog, then try Gutendex
+    # only if it had nothing (or was explicitly requested).
+    if preferred in ("auto", "catalog"):
+        console.log(f"[dim]Searching the offline catalog for[/dim] '{query}'...")
         try:
-            results = search_catalog_offline(query, language=language)
+            results = search_catalog()
             source = "catalog"
-        except Exception as e2:
-            console.log(f"[bold dark_red]Catalog fallback also failed:[/bold dark_red] {e2}")
-            return
+        except Exception as e:
+            console.log(f"[bold dark_red]Catalog search failed:[/bold dark_red] {e}")
+    if not results and preferred in ("auto", "gutendex"):
+        console.log(f"[dim]Searching Gutendex for[/dim] '{query}'...")
+        try:
+            results = search_gutendex_cached()
+            source = "gutendex"
+        except Exception as e:
+            console.log(f"[bold dark_red]Gutendex search failed:[/bold dark_red] {e}")
+    if results is None:
+        console.log("[bold dark_red]No search source worked.[/bold dark_red]")
+        return
 
     if not results:
         console.log("[dim bright_black]No results.[/dim bright_black]")
@@ -635,6 +648,8 @@ def parse_args(argv=None):
     parser.add_argument("--query", help="search term; skips the interactive search prompt")
     parser.add_argument("--pick", help="comma-separated result numbers to download")
     parser.add_argument("--language", help="filter by language code (e.g. en, fr)")
+    parser.add_argument("--source", choices=["auto", "catalog", "gutendex"], default="auto",
+                        help="search source (default: catalog first, Gutendex if empty)")
     parser.add_argument("--group", help="group/series folder name (default: auto-detect per title)")
     parser.add_argument("--base", help=f"base file name for every group (max {conv.MAX_BASE_NAME} chars)")
     parser.add_argument("--yes", action="store_true", help="save even when leftover Gutenberg mentions are found")
