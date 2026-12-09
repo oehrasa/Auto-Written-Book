@@ -7,6 +7,11 @@
 
 **Jump to:** [Usage](#usage) · [Submitting books](#submitting-a-book-to-the-ashurbanipal-library) · [Dependencies](#dependencies)
 
+[![PyPI](https://img.shields.io/pypi/v/auto-written-book.svg)](https://pypi.org/project/auto-written-book/)
+[![Python versions](https://img.shields.io/pypi/pyversions/auto-written-book.svg)](https://pypi.org/project/auto-written-book/)
+[![tests](https://github.com/oehrasa/Auto-Written-Book/actions/workflows/tests.yml/badge.svg)](https://github.com/oehrasa/Auto-Written-Book/actions/workflows/tests.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 ## Installation
 - Make sure to have python installed/configured !
 - Open up terminal
