@@ -136,6 +136,30 @@ class CacheTests(unittest.TestCase):
                 config.STATE_DIR = original
             self.assertEqual(disk.directory, Path(d) / "cache" / "gutendex")
 
+    def test_raw_text_cache_roundtrip_and_stats(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = cache.RawTextCache(Path(d), ttl_seconds=3600, max_bytes=10 ** 6)
+            self.assertIsNone(raw.get("1", "http://x"))
+            raw.set("1", "http://x", "hello book")
+            self.assertEqual(raw.get("1", "http://x"), "hello book")
+            self.assertIsNone(raw.get("1", "http://other"))
+            stats = raw.stats()
+            self.assertEqual(stats["count"], 1)
+            self.assertGreater(stats["bytes"], 0)
+            self.assertEqual(raw.clear(), 1)
+            self.assertIsNone(raw.get("1", "http://x"))
+
+    def test_raw_text_cache_expiry_and_eviction(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = cache.RawTextCache(Path(d), ttl_seconds=0, max_bytes=10 ** 6)
+            raw.set("1", "u", "text")
+            raw.ttl_seconds = -1
+            self.assertIsNone(raw.get("1", "u"))
+
+            evicting = cache.RawTextCache(Path(d), ttl_seconds=3600, max_bytes=1)
+            evicting.set("2", "u2", "some text here")
+            self.assertLessEqual(evicting.stats()["count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

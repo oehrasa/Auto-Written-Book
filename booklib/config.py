@@ -54,6 +54,9 @@ MANIFEST_PATH = DATA_REPO_DIR / "index.json"
 SUBMISSION_REPO = CONFIG["submission"]["repo"]
 SUBMISSION_BASE_BRANCH = CONFIG["submission"]["base_branch"]
 
+RAW_CACHE_TTL_DAYS = CONFIG["cache"]["raw_ttl_days"]
+RAW_CACHE_MAX_MB = CONFIG["cache"]["raw_max_mb"]
+
 __all__ = [
     "CONFIG", "SCRIPT_DIR", "input_folder", "MAX_BASE_NAME", "MAX_GROUP_NAME",
     "SAVED_LIST_PATH", "MC_PAGES_PER_BOOK", "MC_CHARS_PER_PAGE",
@@ -63,4 +66,5 @@ __all__ = [
     "MIRROR_HOST", "GITHUB_USER", "GITHUB_REPO", "GITHUB_BRANCH",
     "GITHUB_PAGES_BASE", "DATA_REPO_DIR", "MANIFEST_PATH",
     "SUBMISSION_REPO", "SUBMISSION_BASE_BRANCH", "user_config_path",
+    "RAW_CACHE_TTL_DAYS", "RAW_CACHE_MAX_MB",
 ]

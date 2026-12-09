@@ -104,6 +104,10 @@ def _defaults() -> dict:
             "repo": "oehrasa/Ashurbanipal",
             "base_branch": "staging",
         },
+        "cache": {
+            "raw_ttl_days": 30,
+            "raw_max_mb": 2048,
+        },
     }
 
 
@@ -242,6 +246,11 @@ mirror_host = "gutenberg.pglaf.org"
 [submission]
 repo = "oehrasa/Ashurbanipal"
 base_branch = "staging"
+
+[cache]
+# Raw Gutenberg downloads (gzipped, keyed by ID + URL).
+raw_ttl_days = 30
+raw_max_mb = 2048
 """
 
 

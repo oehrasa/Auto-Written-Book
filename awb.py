@@ -217,6 +217,26 @@ def cmd_publish(args):
     return 0
 
 
+def cmd_cache(args):
+    from booklib import cache
+
+    raw = cache.get_raw_cache()
+    if args.action == "stats":
+        stats = raw.stats()
+        print(f"{stats['count']} book(s), {stats['bytes'] / 1024 ** 2:.1f} MB on disk")
+    elif args.action == "list":
+        for entry in raw.entries():
+            print(
+                f"#{entry.get('gutenberg_id', '?'):>7}  {entry.get('chars', 0):>9,} chars  "
+                f"{entry.get('bytes', 0) / 1024:>7.0f} KiB  {entry.get('url', '')}"
+            )
+    elif args.action == "clear":
+        print(f"Removed {raw.clear()} cached book(s).")
+    elif args.action == "prune":
+        print(f"Pruned {raw.prune()} cached book(s).")
+    return 0
+
+
 def cmd_tui(args):
     from booklib.tui.app import BookApp
 
@@ -285,6 +305,12 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_parser("retry")
     q.add_parser("clear")
     p.set_defaults(func=cmd_queue)
+
+    p = sub.add_parser("cache", help="inspect/clear cached Gutenberg downloads")
+    cache_sub = p.add_subparsers(dest="action", required=True)
+    for action in ("stats", "list", "prune", "clear"):
+        cache_sub.add_parser(action)
+    p.set_defaults(func=cmd_cache)
 
     sub.add_parser("tui", help="interactive terminal UI").set_defaults(func=cmd_tui)
 

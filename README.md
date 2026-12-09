@@ -5,6 +5,8 @@
   <p>oeh Yuri rom-com books writer</p>
 </div>
 
+**Jump to:** [Usage](#usage) · [Submitting books](#submitting-a-book-to-the-ashurbanipal-library) · [Dependencies](#dependencies)
+
 ## Installation
 - Make sure to have python installed/configured !
 - Open up terminal
@@ -31,6 +33,16 @@
     ```
     pip install -r requirements.txt
     ```
+
+ - Or install the project as a package (this provides the `awb` command):
+
+    ```
+    pip install -e .                 # from this checkout
+    pip install "auto-written-book[tui]"   # once published on PyPI
+    ```
+
+    Optional extras: `[tui]` for the Textual interface, `[ocr]` for the
+    tesseract OCR fallback.
 
 # Usage
 1. put our .pdf files into input_folder we created earlier
@@ -77,6 +89,9 @@ python -m unittest discover -s tests
 ```
 
 ## Submitting a book to the Ashurbanipal library
+
+> This is the section you were looking for. The same rules also live in
+> [CONTRIBUTING.md](CONTRIBUTING.md) and in Ashurbanipal's own README.
 
 The public library lives in the
 [Ashurbanipal](https://github.com/oehrasa/Ashurbanipal) repo. Submissions are

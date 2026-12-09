@@ -31,6 +31,10 @@ class CliTests(unittest.TestCase):
             ["queue", "run"],
             ["queue", "retry"],
             ["queue", "clear"],
+            ["cache", "stats"],
+            ["cache", "list"],
+            ["cache", "prune"],
+            ["cache", "clear"],
         )
         for argv in cases:
             namespace = awb.build_parser().parse_args(argv)
@@ -91,6 +95,38 @@ class QueueRunnerTests(unittest.TestCase):
 
             self.assertEqual(results[0][2], "boom")
             self.assertEqual(reloaded.items[0]["status"], queue.FAILED)
+
+
+class DownloadCacheTests(unittest.TestCase):
+    def test_second_download_uses_cache(self):
+        from booklib import cache
+
+        with tempfile.TemporaryDirectory() as d:
+            raw_cache = cache.RawTextCache(Path(d))
+            body = b"A book line that is long enough. " * 20
+            with patch.object(gs, "_get_with_retries", return_value=body) as fetch, \
+                    patch.object(gs.cache, "get_raw_cache", return_value=raw_cache):
+                first = gs.download_text("https://host/cache/epub/158/pg158.txt")
+                second = gs.download_text("https://host/cache/epub/158/pg158.txt")
+            self.assertEqual(first, second)
+            self.assertEqual(fetch.call_count, 1)
+
+    def test_cache_can_be_bypassed(self):
+        from booklib import cache
+
+        with tempfile.TemporaryDirectory() as d:
+            raw_cache = cache.RawTextCache(Path(d))
+            body = b"A book line that is long enough. " * 20
+            with patch.object(gs, "_get_with_retries", return_value=body) as fetch, \
+                    patch.object(gs.cache, "get_raw_cache", return_value=raw_cache):
+                gs.download_text("https://host/cache/epub/158/pg158.txt", use_cache=False)
+                gs.download_text("https://host/cache/epub/158/pg158.txt", use_cache=False)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_gutenberg_id_from_url(self):
+        self.assertEqual(gs.gutenberg_id_from_url("https://h/cache/epub/158/pg158.txt"), "158")
+        self.assertEqual(gs.gutenberg_id_from_url("https://h/files/42/42-0.txt"), "42")
+        self.assertIsNone(gs.gutenberg_id_from_url("https://h/index.json"))
 
 
 if __name__ == "__main__":

@@ -20,3 +20,8 @@ Saved_gutenberg_list.txt
 
 # Local configuration (use `awb config init`)
 config.toml
+
+# Packaging
+build/
+dist/
+*.egg-info/

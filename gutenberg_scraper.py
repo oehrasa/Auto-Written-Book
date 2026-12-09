@@ -60,6 +60,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -71,6 +72,7 @@ from pathlib import Path
 
 import pdfcon as conv
 from booklib import cache
+from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn
 from rich.table import Table
 
 console = conv.console
@@ -116,10 +118,33 @@ def mark_saved(gutenberg_id: str):
         f.write(f"{gutenberg_id}\n")
 
 
-def _get(url: str, timeout: int) -> bytes:
+def _get(url: str, timeout: int, show_progress: bool = False, description: str | None = None) -> bytes:
     request = urllib.request.Request(url, headers=REQUEST_HEADERS)
     with urllib.request.urlopen(request, timeout=timeout) as resp:
-        return resp.read()
+        if not (show_progress and console.is_terminal):
+            return resp.read()
+
+        total_header = resp.headers.get("Content-Length")
+        total = int(total_header) if total_header and total_header.isdigit() else None
+        label = description or url.rsplit("/", 1)[-1]
+        chunks: list[bytes] = []
+        with Progress(
+            TextColumn("[#fee048]{task.description}[/#fee048]"),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            TimeRemainingColumn(),
+            console=console,
+            transient=True,
+        ) as progress:
+            task = progress.add_task(label, total=total)
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                progress.update(task, advance=len(chunk))
+        return b"".join(chunks)
 
 
 def _is_transient_error(e: Exception) -> bool:
@@ -130,11 +155,12 @@ def _is_transient_error(e: Exception) -> bool:
     return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, OSError))
 
 
-def _get_with_retries(url: str, timeout: int, retries: int = 3, backoff: float = 2.0) -> bytes:
+def _get_with_retries(url: str, timeout: int, retries: int = 3, backoff: float = 2.0,
+                      show_progress: bool = False, description: str | None = None) -> bytes:
     last_err = None
     for attempt in range(1, retries + 1):
         try:
-            return _get(url, timeout)
+            return _get(url, timeout, show_progress=show_progress, description=description)
         except Exception as e:
             last_err = e
             if attempt >= retries or not _is_transient_error(e):
@@ -224,7 +250,7 @@ def ensure_catalog_cached() -> Path:
             return CATALOG_CACHE
 
     console.log("[dim]Downloading official Project Gutenberg catalog (one-time/weekly, ~14MB)...[/dim]")
-    raw_gz = _get_with_retries(CATALOG_URL, timeout=60, retries=2)
+    raw_gz = _get_with_retries(CATALOG_URL, timeout=60, retries=2, show_progress=True, description="Gutenberg catalog")
     csv_bytes = gzip.decompress(raw_gz)
     CATALOG_CACHE.write_bytes(csv_bytes)
     return CATALOG_CACHE
@@ -371,15 +397,33 @@ def looks_like_book_text(text: str) -> bool:
     return True
 
 
-def download_text(url: str) -> str:
+def gutenberg_id_from_url(url: str) -> str | None:
+    """Pull the book ID out of a Gutenberg download URL, if it has one."""
+    for pattern in (r"/cache/epub/(\d+)/", r"/files/(\d+)/", r"/(\d+)/\1(?:-0)?\.txt"):
+        match = re.search(pattern, url)
+        if match:
+            return match.group(1)
+    return None
+
+
+def download_text(url: str, use_cache: bool = True) -> str:
     mirror_url = to_mirror_url(url)
+    gid = gutenberg_id_from_url(url)
+    raw_cache = cache.get_raw_cache() if (use_cache and gid) else None
+    if raw_cache is not None:
+        cached = raw_cache.get(gid, mirror_url)
+        if cached is not None:
+            console.log(f"[dim]Using cached download for Gutenberg #{gid}[/dim]")
+            return cached
+
+    description = f"Gutenberg #{gid}" if gid else mirror_url.rsplit("/", 1)[-1]
     try:
-        raw = _get_with_retries(mirror_url, timeout=30, retries=2)
+        raw = _get_with_retries(mirror_url, timeout=30, retries=2, show_progress=True, description=description)
     except Exception as e:
         allow_main = os.environ.get("GUTENBERG_ALLOW_MAIN_SITE", "").strip().lower() in ("1", "true", "yes")
         if mirror_url != url and allow_main:
             console.log(f"[dim yellow]Mirror fetch failed ({e}), falling back to gutenberg.org directly (GUTENBERG_ALLOW_MAIN_SITE is set).[/dim yellow]")
-            raw = _get_with_retries(url, timeout=30, retries=2)
+            raw = _get_with_retries(url, timeout=30, retries=2, show_progress=True, description=description)
         elif mirror_url != url:
             raise RuntimeError(
                 f"Mirror fetch failed ({e}). Refusing to hit gutenberg.org directly "
@@ -390,14 +434,16 @@ def download_text(url: str) -> str:
     text = _decode(raw)
     if not looks_like_book_text(text):
         raise ValueError(f"Downloaded content from {mirror_url} does not look like book text (HTML error page or empty response).")
+    if raw_cache is not None:
+        raw_cache.set(gid, mirror_url, text)
     return text
 
 
-def download_text_trying_candidates(urls: list[str]) -> str:
+def download_text_trying_candidates(urls: list[str], use_cache: bool = True) -> str:
     last_err = None
     for url in urls:
         try:
-            return download_text(url)
+            return download_text(url, use_cache=use_cache)
         except Exception as e:
             last_err = e
             continue

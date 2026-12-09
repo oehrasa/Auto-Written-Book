@@ -1,3 +1,57 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-written-book"
+version = "0.1.0"
+description = "Convert PDFs and public-domain texts into Minecraft-book-ready text for the AutoBookshelf addon."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "oehrasa" }]
+keywords = ["minecraft", "gutenberg", "pdf", "ebook", "autobookshelf"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Text Processing",
+]
+dependencies = [
+    "rich>=13.0.0",
+    "pdfplumber>=0.9.0",
+    "pypdf>=5.0.0",
+    "pypdfium2>=4.0.0",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+tui = ["textual>=5.0"]
+ocr = ["pytesseract>=0.3.10"]
+dev = ["ruff", "build"]
+
+[project.scripts]
+awb = "awb:main"
+
+[project.urls]
+Homepage = "https://github.com/oehrasa/Auto-Written-Book"
+Library = "https://github.com/oehrasa/Ashurbanipal"
+
+[tool.setuptools]
+py-modules = ["awb", "pdfcon", "gutenberg_scraper", "Backfill_gutenberg_metadata"]
+
+[tool.setuptools.packages.find]
+include = ["booklib*"]
+
+[tool.setuptools.package-data]
+booklib = ["tui/*.tcss"]
+
 [tool.ruff]
 line-length = 140
 target-version = "py310"

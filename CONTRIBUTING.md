@@ -52,6 +52,18 @@ only the maintainer's publish step writes to `main`. Raw text stays on the
 `staging` branch, which GitHub Pages does not serve. The CI validator runs
 with a read-only token, no secrets, and never executes contributor code.
 
+## Releasing to PyPI
+
+The distribution name is `auto-written-book` (confirmed free on PyPI as of
+this writing). Bump `version` in `pyproject.toml`, then:
+
+```bash
+pip install build twine
+python -m build
+twine check dist/*
+twine upload dist/*      # needs a PyPI API token
+```
+
 ## Code style
 
 - Match the surrounding style; keep platform-specific code behind

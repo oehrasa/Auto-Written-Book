@@ -34,10 +34,15 @@ def submissions_root(repo_root: Path | None = None) -> Path:
     return Path(repo_root or config.DATA_REPO_DIR) / "submissions"
 
 
-def fetch_raw_gutenberg(gutenberg_id: str) -> str:
+def fetch_raw_gutenberg(gutenberg_id: str, use_cache: bool = True) -> str:
     import gutenberg_scraper as gs
 
-    return gs.download_text_trying_candidates(gs.catalog_url_candidates(str(gutenberg_id)))
+    return gs.download_text_trying_candidates(gs.catalog_url_candidates(str(gutenberg_id)), use_cache=use_cache)
+
+
+def _fetch_raw_fresh(gutenberg_id: str) -> str:
+    """Provenance checks must not be satisfied by a stale local cache."""
+    return fetch_raw_gutenberg(gutenberg_id, use_cache=False)
 
 
 def _read_raw_file(path: Path) -> str:
@@ -111,7 +116,7 @@ def _normalize_for_compare(text: str) -> str:
 def verify_provenance(gutenberg_id: str, raw_text: str, fetch=None,
                       threshold: float = PROVENANCE_THRESHOLD) -> tuple[bool, float]:
     """Compare submitted text with the canonical Gutenberg download."""
-    fetch = fetch or fetch_raw_gutenberg
+    fetch = fetch or _fetch_raw_fresh
     canonical = fetch(str(gutenberg_id))
     score = SequenceMatcher(
         None,
