@@ -68,11 +68,22 @@ def default_minecraft_books() -> Path:
     return Path.home() / ".minecraft" / "AutoBookshelf" / "books"
 
 
+def default_data_repo(candidates=None) -> Path:
+    """Locate the Ashurbanipal clone: sibling folder first, then the home dir."""
+    if candidates is None:
+        candidates = [REPO_ROOT.parent / "Ashurbanipal", Path.home() / "Ashurbanipal"]
+    paths = [Path(candidate) for candidate in candidates]
+    for path in paths:
+        if (path / ".git").exists():
+            return path.resolve()
+    return paths[0].resolve()
+
+
 def _defaults() -> dict:
     return {
         "paths": {
             "input_folder": REPO_ROOT / "input_folder",
-            "data_repo": REPO_ROOT.parent / "Ashurbanipal",
+            "data_repo": default_data_repo(),
             "minecraft_books": default_minecraft_books(),
             "catalog_cache": REPO_ROOT / "pg_catalog_cache.csv",
             "catalog_db": REPO_ROOT / "pg_catalog.sqlite",

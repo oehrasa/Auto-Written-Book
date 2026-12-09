@@ -70,6 +70,15 @@ class SettingsTests(unittest.TestCase):
         cfg = settings.load_config(config_path=path)
         self.assertEqual(settings.get(cfg, "limits.pages_per_book"), 100)
 
+    def test_default_data_repo_prefers_a_real_clone(self):
+        with tempfile.TemporaryDirectory() as d:
+            empty = Path(d) / "empty"
+            empty.mkdir()
+            real = Path(d) / "real"
+            (real / ".git").mkdir(parents=True)
+            self.assertEqual(settings.default_data_repo([empty, real]), real.resolve())
+            self.assertEqual(settings.default_data_repo([empty]), empty.resolve())
+
     def test_user_config_dir_per_platform(self):
         path = settings.user_config_path()
         if os.name == "nt":
