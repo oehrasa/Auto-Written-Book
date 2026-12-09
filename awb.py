@@ -154,6 +154,69 @@ def cmd_queue(args):
     return 0
 
 
+def cmd_submit(args):
+    import shlex
+
+    from booklib import submit
+
+    directory = submit.prepare_submission(
+        args.gutenberg_id,
+        raw_file=Path(args.file) if args.file else None,
+        note=args.note or "",
+    )
+    print(f"Wrote validated submission: {directory}")
+
+    commands = submit.open_pr(directory, confirm=args.pr)
+    if args.pr:
+        print("Opened PR.")
+    else:
+        print("\nNext steps (rerun with --pr to run them):")
+        for command in commands:
+            print("  " + " ".join(shlex.quote(part) for part in command))
+    return 0
+
+
+def cmd_publish(args):
+    from booklib import library, notify, submit
+
+    directories = [Path(args.path)] if args.path else submit.find_submissions()
+    if not directories:
+        print("No submissions found.")
+        return 0
+
+    published = 0
+    for directory in directories:
+        problems = submit.submission_rules.validate_submission_dir(directory)
+        if problems:
+            print(f"SKIP {directory}: {'; '.join(problems)}")
+            continue
+        if args.dry_run:
+            print(f"Would publish {directory}")
+            continue
+        if not args.yes:
+            answer = input(f"Publish {directory.name}? [y/N] ").strip().lower()
+            if answer != "y":
+                print("Skipped.")
+                continue
+        try:
+            target = submit.promote_submission(
+                directory,
+                verify=not args.no_verify,
+                keep_staging=args.keep_staging,
+            )
+        except Exception as e:
+            print(f"FAILED {directory}: {e}")
+            continue
+        print(f"Published {target}")
+        published += 1
+
+    if published:
+        count = library.rebuild_index()
+        print(f"index.json now has {count} book(s).")
+        notify.notify("Auto-Written-Book", f"Published {published} submission(s)")
+    return 0
+
+
 def cmd_tui(args):
     from booklib.tui.app import BookApp
 
@@ -224,6 +287,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_queue)
 
     sub.add_parser("tui", help="interactive terminal UI").set_defaults(func=cmd_tui)
+
+    p = sub.add_parser("submit", help="prepare a Gutenberg submission for Ashurbanipal")
+    p.add_argument("--gutenberg-id", required=True)
+    p.add_argument("--file", help="use this raw text file instead of downloading")
+    p.add_argument("--note")
+    p.add_argument("--pr", action="store_true", help="create the branch/commit/push/PR (otherwise print commands)")
+    p.set_defaults(func=cmd_submit)
+
+    p = sub.add_parser("publish", help="promote validated submissions into the library")
+    p.add_argument("--path", help="one submission folder (default: all under submissions/)")
+    p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.add_argument("--no-verify", action="store_true", help="skip the Gutenberg provenance comparison")
+    p.add_argument("--keep-staging", action="store_true", help="don't delete the submission folder after publishing")
+    p.add_argument("--dry-run", action="store_true", help="validate only, write nothing")
+    p.set_defaults(func=cmd_publish)
 
     return parser
 

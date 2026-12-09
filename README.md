@@ -37,7 +37,20 @@
 2. run it using `python pdfcon.py` or just use VsCode built-in 
 3. happy happy
 
-To pull public-domain books from Project Gutenberg instead:
+Everything is also available through the `awb` umbrella CLI:
+
+```
+python awb.py pdf                     # convert input_folder PDFs
+python awb.py gutenberg               # search/download Project Gutenberg
+python awb.py import book.epub        # import EPUB/Markdown/TXT into the library
+python awb.py library list            # inspect/rename/renumber/delete library books
+python awb.py queue add gutenberg 158 # persistent, resumable import queue
+python awb.py health --network        # check deps, paths, data repo, mirror
+python awb.py config init             # write a commented config.toml
+python awb.py tui                    # interactive terminal UI
+```
+
+To pull public-domain books from Project Gutenberg:
 
 ```
 python gutenberg_scraper.py
@@ -51,6 +64,11 @@ python gutenberg_scraper.py --query "jane austen" --pick 1,2 --base Austen --gro
 
 `Backfill_gutenberg_metadata.py` retrofits title/author metadata onto older
 Gutenberg downloads.
+
+Settings live in `config.toml` (repo-local or per-user; see
+`python awb.py config path`). Relative paths resolve against the config file,
+and `~`, `$VAR` and `%VAR%` are expanded, so the same file works on Linux and
+Windows.
 
 ## Tests
 
@@ -85,6 +103,10 @@ binaries, archives, HTML/JS, or script/workflow changes. One book per PR.
 | rich | ≥ 13.0.0 |
 | pdfplumber | ≥ 0.9.0 |
 | pypdf | ≥ 5.0.0 (PyPDF2 still works as a fallback) |
+| pypdfium2 | ≥ 4.0.0 (fast extraction backend) |
+| pytesseract | ≥ 0.3.10 (optional OCR; needs the tesseract binary) |
+| textual | ≥ 5.0 (TUI) |
+| tomli | only on Python 3.10 |
 
 > [!IMPORTANT]
 >
@@ -93,6 +115,7 @@ binaries, archives, HTML/JS, or script/workflow changes. One book per PR.
 ## Contributing
 
 Open an [issue](https://github.com/oehrasa/Auto-Written-Book/issues) or submit a pull request.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the submission and safety rules.
 
 ## License
 

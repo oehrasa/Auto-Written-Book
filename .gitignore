@@ -17,3 +17,6 @@ pg_catalog.sqlite.tmp
 *.sqlite-journal
 Saved_list.txt
 Saved_gutenberg_list.txt
+
+# Local configuration (use `awb config init`)
+config.toml

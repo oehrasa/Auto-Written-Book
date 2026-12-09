@@ -1,0 +1,4 @@
+# Protect the published library and the trusted tooling.
+/index.json    @oehrasa
+/.github/      @oehrasa
+/tools/        @oehrasa

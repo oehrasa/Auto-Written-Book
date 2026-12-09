@@ -1,0 +1,34 @@
+name: validate-submission
+
+on:
+  pull_request:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Only submissions/ may change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE_SHA" HEAD)
+          bad=$(printf '%s\n' "$changed" | grep -vE '^submissions/' || true)
+          if [ -n "$bad" ]; then
+            echo "Only submissions/ may change in a submission PR:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Validate submission bundles
+        run: python tools/validate_submission.py
