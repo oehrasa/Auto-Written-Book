@@ -313,7 +313,7 @@ def limit_blank_lines(text, max_blank=1):
     
     return "\n".join(result_lines)
 
-def derive_group_name(name: str) -> str:
+def derive_group_name(name: str, max_len: int | None = None) -> str:
     normalized = re.sub(r"[-_]+", " ", name).strip()
     normalized = re.sub(r"\s+", " ", normalized)
 
@@ -338,7 +338,16 @@ def derive_group_name(name: str) -> str:
     if suffix_marker:
         normalized = f"{normalized} {suffix_marker}".strip()
 
-    return normalized or name
+    result = normalized or name
+    if max_len is not None and len(result) > max_len:
+        # Cap on a word boundary; only hard-cut a single over-long word.
+        words = []
+        for word in result.split():
+            candidate = " ".join(words + [word])
+            if len(candidate) <= max_len:
+                words.append(word)
+        result = " ".join(words) or result[:max_len].rstrip()
+    return result
 
 def get_pdf_group_name(pdf_name):
     """Group PDFs by series name while avoiding per-volume numeric subfolders."""

@@ -501,16 +501,24 @@ def run(args=None):
         console.print(f"\n[bold #eda90c]Group '{group_name}'[/bold #eda90c] contains:")
         for book in books_in_group:
             console.print(f"  [#FF8C42]-{book.get('title', '?')}[/#FF8C42] (Gutenberg #{book['id']})")
+        for problem in conv.validate_group_name(group_name):
+            console.log(f"[dim yellow]Group sign: {problem}[/dim yellow]")
+        first_book = books_in_group[0]
+        first_author = ", ".join(a.get("name", "?") for a in first_book.get("authors", []))
+        suggestion = conv.suggest_base_name(first_book.get("title", "?"), first_author, group_name)
         while True:
             if args and args.base:
                 base_name = args.base.strip()
             else:
                 base_name = console.input(
-                    f"[bold cyan]Base name[/bold cyan] for group [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max {conv.MAX_BASE_NAME} chars[/#74c7ec]): "
+                    f"[bold cyan]Base name[/bold cyan] for group [bold #eda90c]'{group_name}'[/bold #eda90c] "
+                    f"([#74c7ec]max {conv.MAX_BASE_NAME} chars[/#74c7ec], [bright_yellow]Enter = '{suggestion}'[/bright_yellow]): "
                 ).strip()
             if not base_name:
-                console.log("[italic red]Base name cannot be empty[/italic red]")
-                continue
+                base_name = suggestion
+                if not base_name:
+                    console.log("[italic red]Base name cannot be empty[/italic red]")
+                    continue
             if len(base_name) > conv.MAX_BASE_NAME:
                 console.log(f"[bold bright_red]Base name should not be more than {conv.MAX_BASE_NAME} characters[/bold bright_red]")
                 continue
@@ -557,8 +565,9 @@ def run(args=None):
 
             cleaned = conv.clean_text(raw_text)
             final_text = conv.limit_blank_lines(cleaned, max_blank=1)
-            pages, parts = conv.estimate_minecraft_parts(final_text)
-            console.log(f"[dim]~{pages} Minecraft page(s) -> {parts} book part(s)[/dim]")
+            report = conv.validate_text(final_text)
+            for summary_line in conv.format_report(report):
+                console.log(f"[dim]{summary_line}[/dim]")
 
             leftover = conv.find_leftover_gutenberg_mentions(final_text)
             if leftover:

@@ -29,6 +29,9 @@ from booklib.text_clean import (
     clean_text, limit_blank_lines, derive_group_name, get_pdf_group_name,
 )
 from booklib.mcformat import safe_base_name, estimate_minecraft_pages, estimate_minecraft_parts
+from booklib.naming import suggest_base_name
+from booklib.pdfmeta import read_pdf_metadata
+from booklib.validate import validate_text, format_report, validate_group_name
 from booklib.manifest import (
     atomic_write_text, next_volume_number, metadata_path_for, write_book_metadata,
     read_book_metadata, build_manifest, write_manifest,
@@ -90,11 +93,23 @@ def get_base_name(pdf_files=None):
             print(f"  [#FF8C42]-{pdf.name}[/#FF8C42]")
         print()
 
+    suggestion = ""
+    if pdf_files:
+        metadata = read_pdf_metadata(pdf_files[0])
+        suggestion = suggest_base_name(
+            metadata.get("title") or pdf_files[0].stem,
+            metadata.get("author", ""),
+        )
+    hint = f"[bright_yellow]Enter = '{suggestion}'[/bright_yellow]" if suggestion else ""
+
     while True:
-        base_name = console.input(f"[bold][#C0392B]En[/#C0392B][#b87c5a]ter[/#b87c5a] [bright_black]the[/bright_black] [#a5479b]book[/#a5479b] [#d6d6d6]title for the PDFs listed above[/#d6d6d6][/bold] ([#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [italic][#FF006E]characters[/#FF006E][/italic] [bold][#f38ba8]max[/#f38ba8][/bold]): ").strip()
+        base_name = console.input(f"[bold][#C0392B]En[/#C0392B][#b87c5a]ter[/#b87c5a] [bright_black]the[/bright_black] [#a5479b]book[/#a5479b] [#d6d6d6]title for the PDFs listed above[/#d6d6d6][/bold] ([#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [italic][#FF006E]characters[/#FF006E][/italic] [bold][#f38ba8]max[/#f38ba8][/bold]{', ' + hint if hint else ''}): ").strip()
         if not base_name:
-            console.log("[italic red]Error: name cannot be[/italic red] [dim bright_black]empty[/dim bright_black]")
-            continue
+            if suggestion:
+                base_name = suggestion
+            else:
+                console.log("[italic red]Error: name cannot be[/italic red] [dim bright_black]empty[/dim bright_black]")
+                continue
         if len(base_name) > MAX_BASE_NAME:
             console.log(f"[bold bright_red]Error: name should not be more than[/bold bright_red] [#74c7ecD]{MAX_BASE_NAME}[/#74c7ecD] [underline #eba0ac]characters[/underline #eba0ac]")
             continue
@@ -376,11 +391,16 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
             console.print(f"[bold #eda90c]Group '{group_name}'[/bold #eda90c] contains:")
             for pdf in groups[group_name]:
                 console.print(f"  [#FF8C42]-{pdf.name}[/#FF8C42]")
+            for problem in validate_group_name(group_name):
+                console.log(f"[dim yellow]Group sign: {problem}[/dim yellow]")
+            suggestion = suggest_base_name(group_name)
             while True:
-                custom_base = console.input(f"[bold cyan]Base name for group[/bold cyan] [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max {MAX_BASE_NAME} chars[/#74c7ec]): ").strip()
+                custom_base = console.input(f"[bold cyan]Base name for group[/bold cyan] [bold #eda90c]'{group_name}'[/bold #eda90c] ([#74c7ec]max {MAX_BASE_NAME} chars[/#74c7ec], [bright_yellow]Enter = '{suggestion}'[/bright_yellow]): ").strip()
                 if not custom_base:
-                    console.log("[italic red]Error: name cannot be empty[/italic red]")
-                    continue
+                    custom_base = suggestion
+                    if not custom_base:
+                        console.log("[italic red]Error: name cannot be empty[/italic red]")
+                        continue
                 if len(custom_base) > MAX_BASE_NAME:
                     console.log(f"[bold bright_red]Error: name should not be more than {MAX_BASE_NAME} characters[/bold bright_red]")
                     continue
@@ -481,8 +501,9 @@ def convert_folder(input_dir, base_name=None):  # Make base_name optional
             extracted_text = pdf_to_text(pdf_file)
             cleaned_text = clean_text(extracted_text)
             final_text = limit_blank_lines(cleaned_text, max_blank=1)
-            pages, parts = estimate_minecraft_parts(final_text)
-            console.log(f"[dim]~{pages} Minecraft page(s) -> {parts} book part(s)[/dim]")
+            report = validate_text(final_text)
+            for summary_line in format_report(report):
+                console.log(f"[dim]{summary_line}[/dim]")
 
             leftover = find_leftover_gutenberg_mentions(final_text)
             if leftover:

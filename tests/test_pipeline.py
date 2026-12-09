@@ -88,6 +88,10 @@ class CleaningTests(unittest.TestCase):
     def test_derive_group_name_drops_volume(self):
         self.assertEqual(conv.derive_group_name("Overlord Volume 04 - The Lizardman Heroes"), "Overlord The Lizardman Heroes")
 
+    def test_derive_group_name_optional_cap(self):
+        self.assertEqual(conv.derive_group_name("Alpha Beta Gamma Delta", max_len=15), "Alpha Beta")
+        self.assertEqual(conv.derive_group_name("Alpha Beta Gamma Delta"), "Alpha Beta Gamma Delta")
+
 
 class AtomicWriteTests(unittest.TestCase):
     def test_writes_and_leaves_no_tmp_file(self):

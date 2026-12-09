@@ -58,6 +58,26 @@ Gutenberg downloads.
 python -m unittest discover -s tests
 ```
 
+## Submitting a book to the Ashurbanipal library
+
+The public library lives in the
+[Ashurbanipal](https://github.com/oehrasa/Ashurbanipal) repo. Submissions are
+PR-only and, for now, accepted from **Project Gutenberg** only.
+
+```
+awb submit --gutenberg-id 158
+# or with text you already have
+awb submit --gutenberg-id 158 --file pg158.txt
+```
+
+The tool verifies the ID, checks the text, and opens a PR against Ashurbanipal's
+`staging` branch. It never touches `index.json` or `main`; a maintainer reviews
+and publishes it.
+
+Accepted: works that are public domain in the US (or CC0/CC-BY).
+Not accepted: fan translations, in-copyright works, publisher freebies,
+binaries, archives, HTML/JS, or script/workflow changes. One book per PR.
+
 ## Dependencies
 | Library | Version |
 |---|---|
