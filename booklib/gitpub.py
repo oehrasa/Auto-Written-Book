@@ -52,3 +52,92 @@ def publish_to_github(repo_root: Path):
         git_publish(repo_root)
     else:
         console.log("[dim bright_black]Skipped push -- run git add/commit/push manually when ready.[/dim bright_black]")
+
+
+def _run_git(command: list[str], runner):
+    result = runner(command, capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git failed ({result.returncode}): {' '.join(command)}\n"
+            f"{(result.stderr or result.stdout or '').strip()}"
+        )
+    return result
+
+
+def current_branch(repo_root: Path, runner=None) -> str:
+    runner = runner or subprocess.run
+    result = runner(
+        ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"could not read the current branch: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def commit_paths(repo_root: Path, paths, message: str, push: bool = False,
+                 branch: str | None = None, runner=None) -> dict:
+    """Stage only ``paths``, commit them, and optionally push.
+
+    Returns ``{"committed": bool, "pushed": bool, "branch": str}``.
+    """
+    runner = runner or subprocess.run
+    repo_root = Path(repo_root)
+    for path in paths:
+        _run_git(["git", "-C", str(repo_root), "add", "-A", str(path)], runner)
+
+    commit = runner(
+        ["git", "-C", str(repo_root), "commit", "-m", message],
+        capture_output=True, text=True, timeout=300,
+    )
+    committed = True
+    if commit.returncode != 0:
+        combined = (commit.stdout + commit.stderr).lower()
+        if "nothing to commit" in combined or "no changes added" in combined:
+            committed = False
+        else:
+            raise RuntimeError(f"git commit failed: {(commit.stderr or commit.stdout).strip()}")
+
+    branch = branch or current_branch(repo_root, runner)
+    pushed = False
+    if push:
+        _run_git(["git", "-C", str(repo_root), "push", "origin", branch], runner)
+        pushed = True
+    return {"committed": committed, "pushed": pushed, "branch": branch}
+
+
+def promote(repo_root: Path, source: str = "staging", target: str = "main",
+            push: bool = True, allow_dirty: bool = False, runner=None) -> dict:
+    """Merge ``origin/<source>`` into ``<target>`` and optionally push it."""
+    runner = runner or subprocess.run
+    repo_root = Path(repo_root)
+    if source == target:
+        raise ValueError("source and target branches are the same")
+
+    status = runner(
+        ["git", "-C", str(repo_root), "status", "--porcelain"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if status.returncode != 0:
+        raise RuntimeError(f"not a git repository: {repo_root}")
+    if status.stdout.strip() and not allow_dirty:
+        raise RuntimeError("working tree is dirty; commit or stash first (or pass allow_dirty)")
+
+    _run_git(["git", "-C", str(repo_root), "fetch", "origin"], runner)
+    _run_git(["git", "-C", str(repo_root), "checkout", target], runner)
+    _run_git(["git", "-C", str(repo_root), "pull", "--ff-only", "origin", target], runner)
+
+    merge = runner(
+        ["git", "-C", str(repo_root), "merge", "--no-edit", f"origin/{source}"],
+        capture_output=True, text=True, timeout=300,
+    )
+    if merge.returncode != 0:
+        raise RuntimeError(
+            f"merge failed (resolve conflicts, then rerun):\n{(merge.stderr or merge.stdout).strip()}"
+        )
+
+    result = {"merged": f"origin/{source} -> {target}", "pushed": False}
+    if push:
+        _run_git(["git", "-C", str(repo_root), "push", "origin", target], runner)
+        result["pushed"] = True
+    return result

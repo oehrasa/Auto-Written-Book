@@ -1,64 +1,116 @@
 # Submitting a book to the Ashurbanipal library
 
-The public library lives in [Ashurbanipal](https://github.com/oehrasa/Ashurbanipal)
-and is served by GitHub Pages from its `main` branch. In-game, the AutoBookshelf
+The library lives in [Ashurbanipal](https://github.com/oehrasa/Ashurbanipal) and
+is served by GitHub Pages from its `main` branch. In-game, the AutoBookshelf
 addon's **BookImporter** reads `index.json`, lets the player pick a book, and
 turns each `.txt` into one or more Minecraft written books (100 pages per book).
 
-There are two ways a book gets in.
+There are two ways a book gets in:
 
-## 1. You own the library (direct)
+| Who | What they do | Can they write to `main`? |
+|---|---|---|
+| Maintainer | runs the normal pipeline, cleans and pushes | yes |
+| Contributor | opens a PR with **raw text + provenance** | no |
 
-The maintainer runs the normal pipeline, which cleans the text and pushes the
-result:
+---
 
-```bash
-python gutenberg_scraper.py     # or: python awb.py gutenberg
-python pdfcon.py                # or: python awb.py pdf
-# confirm the prompts, then publish when asked
-```
+## Contributor: submit a book
 
-## 2. Someone else contributes (PR-only)
-
-Contributors never write to `main` and never edit `index.json`. They submit
-**raw text + provenance**, and the maintainer cleans and publishes it.
-
-### Contributor steps
+### 0. One-time setup
 
 ```bash
-# one-time: install the tool and fork the library
-pip install auto-written-book
+pip install auto-written-book          # or: pip install -e . from this repo
+gh auth login                          # so the tool can open the PR
 gh repo fork oehrasa/Ashurbanipal --clone=false
-
-# pick a Gutenberg book, then:
-awb submit --gutenberg-id 158
-# or submit raw text you already have:
-awb submit --gutenberg-id 158 --file pg158.txt
 ```
 
-`awb submit`:
+### 1. Find a Gutenberg book
+
+Use `awb gutenberg` (interactive) or just note the ID from
+<https://www.gutenberg.org>.
+
+### 2. Submit
+
+```bash
+# one book: validates, prepares the bundle, opens the PR
+awb submit --gutenberg-id 158 --pr
+
+# several books: one PR per book
+awb submit --gutenberg-id 158 --gutenberg-id 1342 --pr
+
+# text you already downloaded (single ID only)
+awb submit --gutenberg-id 158 --file pg158.txt --pr
+```
+
+Without `--pr`, the tool prints the exact git/gh commands instead of running
+them.
+
+What `awb submit` does:
 
 1. looks the ID up in the Gutenberg catalog;
 2. downloads the raw text (or uses `--file`) and normalizes CRLF to LF;
 3. checks size, UTF-8, control/bidi characters, HTML, hash and duplicates;
 4. writes `submissions/<id>/raw.txt` + `submission.json` into your Ashurbanipal clone;
-5. with `--pr`, creates a branch, commits (DCO sign-off), pushes, and opens a PR
-   against **`staging`** (without `--pr` it prints the git/gh commands).
+5. with `--pr`: checks that `origin` is *your* fork, creates or reuses the branch,
+   commits with DCO sign-off, pushes, and opens a PR against **`staging`**
+   (or reports the PR if one is already open).
 
-Manual fallback:
+You never touch `index.json` or `main`.
+
+### 3. Respond to review
+
+If asked for changes, update the branch (the same `awb submit ... --pr` reuses it)
+and push. A maintainer merges when it's accepted.
+
+---
+
+## Maintainer: review, clean and publish
+
+### 1. Review the PR
+
+Check content, provenance, duplicates and the policy below. CI has already
+checked the technical shape.
+
+### 2. Merge into `staging`
+
+Merge the PR into **`staging`** (never served by Pages). Then:
 
 ```bash
-cd Ashurbanipal && git checkout staging
-git checkout -b submission/pg158-<sha8>
-mkdir -p submissions/<id> && cp pg158.txt submissions/<id>/raw.txt
-# write submissions/<id>/submission.json (see the schema below)
-git add submissions/<id> && git commit -s -m "Submission: Gutenberg #158"
-git push -u origin HEAD
-gh pr create --repo oehrasa/Ashurbanipal --base staging \
-  --title "[Submission] Gutenberg #158" --body-file .github/pull_request_template.md
+cd Ashurbanipal
+git checkout staging && git pull
 ```
 
-`submission.json`:
+### 3. Clean and publish
+
+```bash
+awb publish --path submissions/<id> --yes --commit --push
+```
+
+`awb publish`:
+
+1. re-validates the bundle;
+2. re-downloads the canonical Gutenberg text and compares similarity (rejects mismatches);
+3. runs the **same** `clean_text` + `limit_blank_lines` as the direct pipeline;
+4. assigns `Group/Base VnP.txt` using the next free volume number;
+5. writes the sidecar with `gutenberg_id`, `source_url`, `license`,
+   `raw_sha256`, `content_sha256`;
+6. deletes the staging folder and rebuilds `index.json`;
+7. with `--commit --push`, commits those exact paths and pushes `staging`.
+
+Without `--commit/--push` it only writes the files.
+
+### 4. Promote to the served branch
+
+```bash
+awb promote --yes
+```
+
+This merges `origin/staging` into `main` and pushes it. GitHub Pages redeploys
+and the book appears in the in-game remote library.
+
+---
+
+## `submission.json` schema
 
 ```json
 {
@@ -73,7 +125,7 @@ gh pr create --repo oehrasa/Ashurbanipal --base staging \
 }
 ```
 
-### What CI checks (and what it does not)
+## What CI checks (and does not)
 
 The `validate-submission` workflow only inspects the PR:
 
@@ -86,36 +138,6 @@ The `validate-submission` workflow only inspects the PR:
 
 CI **never cleans text, never writes to the library and never publishes.**
 
-### Maintainer steps
-
-1. Review the PR (content policy, provenance, duplicates).
-2. Merge it into **`staging`** (never served by Pages).
-3. Promote it:
-
-```bash
-cd Ashurbanipal && git checkout staging && git pull
-awb publish --path submissions/<id> --yes
-```
-
-`awb publish`:
-
-1. re-validates the bundle;
-2. re-downloads the canonical Gutenberg text and compares similarity (rejects mismatches);
-3. runs the **same** `clean_text` + `limit_blank_lines` used by the direct pipeline;
-4. assigns `Group/Base VnP.txt` via the next free volume number;
-5. writes the sidecar with `gutenberg_id`, `source_url`, `license`, `raw_sha256`, `content_sha256`;
-6. deletes the staging folder, rebuilds `index.json`, and offers to push.
-
-4. Push `main`; GitHub Pages redeploys and the book appears in the in-game library.
-
-## Why raw text is cleaned by the maintainer
-
-The cleaning code is identical either way (`booklib.text_clean.clean_text`). The
-difference is trust: a contributor could submit uncleaned text, a forged title,
-or a hand-edited manifest. By keeping the PR on `staging`, validating it, and
-cleaning it in the maintainer's publish step, only reviewed, provenance-checked
-content ever reaches the served branch.
-
 ## Policy (v1)
 
 - Accepted: Project Gutenberg (public domain in the US).
@@ -125,9 +147,17 @@ content ever reaches the served branch.
 - By submitting, you dedicate the text to CC0-1.0 and confirm you have the right to do so.
 - One book per PR.
 
-## Common problems
+## Why the maintainer cleans raw text
 
-- **`400 Non-user identities cannot create new projects`** (PyPI publish): the
-  trusted publisher's project name must match `[project] name` exactly.
-- **Windows CRLF rejected as control characters**: fixed by normalizing to LF in
-  `awb submit`; make sure you're on the latest version.
+The cleaning code is identical either way (`booklib.text_clean.clean_text`).
+The difference is trust: a contributor could submit uncleaned text, a forged
+title, or a hand-edited manifest. Keeping the PR on `staging`, validating it, and
+cleaning it in the maintainer's publish step means only reviewed,
+provenance-checked content reaches the served branch.
+
+## Troubleshooting
+
+- **`origin` is the upstream repo, not your fork** – `gh repo fork oehrasa/Ashurbanipal --clone --remote`.
+- **`gh auth login` required** – the tool needs GitHub CLI auth to open the PR.
+- **Windows CRLF rejected as control characters** – normalizing to LF is handled by `awb submit`; use the latest version.
+- **PyPI upload: `400 Non-user identities cannot create new projects`** – the trusted publisher's project name must match `[project] name` exactly.

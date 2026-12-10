@@ -105,8 +105,12 @@ maintainer steps, policy and security notes are in
 [SUBMISSION.md](SUBMISSION.md).
 
 ```
-awb submit --gutenberg-id 158
-awb publish --path submissions/<id> --yes   # maintainer, after merging to staging
+# contributor: prepare + open the PR
+awb submit --gutenberg-id 158 --pr
+
+# maintainer: after merging the PR into staging
+awb publish --path submissions/<id> --yes --commit --push
+awb promote --yes
 ```
 
 ## Dependencies

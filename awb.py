@@ -159,25 +159,46 @@ def cmd_submit(args):
 
     from booklib import submit
 
-    directory = submit.prepare_submission(
-        args.gutenberg_id,
-        raw_file=Path(args.file) if args.file else None,
-        note=args.note or "",
-    )
-    print(f"Wrote validated submission: {directory}")
+    ids = args.gutenberg_id or []
+    if args.file and len(ids) != 1:
+        print("--file can only be used with exactly one --gutenberg-id.")
+        return 2
 
-    commands = submit.open_pr(directory, confirm=args.pr)
-    if args.pr:
-        print("Opened PR.")
-    else:
-        print("\nNext steps (rerun with --pr to run them):")
-        for command in commands:
-            print("  " + " ".join(shlex.quote(part) for part in command))
-    return 0
+    failures = 0
+    for gid in ids:
+        try:
+            directory = submit.prepare_submission(
+                gid,
+                raw_file=Path(args.file) if args.file else None,
+                note=args.note or "",
+            )
+        except Exception as e:
+            print(f"FAILED #{gid}: {e}")
+            failures += 1
+            continue
+
+        print(f"Wrote validated submission: {directory}")
+        try:
+            plan = submit.open_pr(directory, confirm=args.pr)
+        except submit.SubmissionError as e:
+            print(f"Could not open the PR for #{gid}: {e}")
+            failures += 1
+            continue
+
+        if args.pr:
+            if plan.existing_pr_url:
+                print(f"PR already open: {plan.existing_pr_url}")
+            else:
+                print("Opened PR.")
+        else:
+            print("\nNext steps (rerun with --pr to run them):")
+            for command in plan.commands:
+                print("  " + " ".join(shlex.quote(part) for part in command))
+    return 1 if failures else 0
 
 
 def cmd_publish(args):
-    from booklib import library, notify, submit
+    from booklib import config, gitpub, library, manifest, notify, submit
 
     directories = [Path(args.path)] if args.path else submit.find_submissions()
     if not directories:
@@ -185,6 +206,8 @@ def cmd_publish(args):
         return 0
 
     published = 0
+    targets = []
+    consumed = []
     for directory in directories:
         problems = submit.submission_rules.validate_submission_dir(directory)
         if problems:
@@ -208,12 +231,48 @@ def cmd_publish(args):
             print(f"FAILED {directory}: {e}")
             continue
         print(f"Published {target}")
+        targets.append(target)
+        if not args.keep_staging:
+            consumed.append(directory)
         published += 1
 
     if published:
         count = library.rebuild_index()
         print(f"index.json now has {count} book(s).")
         notify.notify("Auto-Written-Book", f"Published {published} submission(s)")
+
+        if args.commit or args.push:
+            ids = [manifest.read_book_metadata(t).get("gutenberg_id") for t in targets]
+            label = ", ".join(f"#{gid}" for gid in ids if gid) or f"{published} book(s)"
+            paths = [config.MANIFEST_PATH] + sorted({t.parent for t in targets}) + consumed
+            result = gitpub.commit_paths(config.DATA_REPO_DIR, paths, f"Publish {label}", push=args.push)
+            state = "Committed" if result["committed"] else "Nothing to commit"
+            print(f"{state} on {result['branch']}" + (" and pushed." if result["pushed"] else "."))
+    return 0
+
+
+def cmd_promote(args):
+    from booklib import config, gitpub
+
+    if not args.yes:
+        answer = input(
+            f"Merge origin/{args.source} into {args.target} in {config.DATA_REPO_DIR} and push? [y/N] "
+        ).strip().lower()
+        if answer != "y":
+            print("Cancelled.")
+            return 0
+    try:
+        result = gitpub.promote(
+            config.DATA_REPO_DIR,
+            source=args.source,
+            target=args.target,
+            push=not args.no_push,
+            allow_dirty=args.allow_dirty,
+        )
+    except Exception as e:
+        print(f"Promote failed: {e}")
+        return 1
+    print(f"Merged {result['merged']}" + (" and pushed." if result["pushed"] else "."))
     return 0
 
 
@@ -315,8 +374,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("tui", help="interactive terminal UI").set_defaults(func=cmd_tui)
 
     p = sub.add_parser("submit", help="prepare a Gutenberg submission for Ashurbanipal")
-    p.add_argument("--gutenberg-id", required=True)
-    p.add_argument("--file", help="use this raw text file instead of downloading")
+    p.add_argument("--gutenberg-id", action="append", required=True, help="repeatable for a batch")
+    p.add_argument("--file", help="use this raw text file instead of downloading (single ID only)")
     p.add_argument("--note")
     p.add_argument("--pr", action="store_true", help="create the branch/commit/push/PR (otherwise print commands)")
     p.set_defaults(func=cmd_submit)
@@ -327,7 +386,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-verify", action="store_true", help="skip the Gutenberg provenance comparison")
     p.add_argument("--keep-staging", action="store_true", help="don't delete the submission folder after publishing")
     p.add_argument("--dry-run", action="store_true", help="validate only, write nothing")
+    p.add_argument("--commit", action="store_true", help="commit the published files and index.json")
+    p.add_argument("--push", action="store_true", help="commit and push the current branch")
     p.set_defaults(func=cmd_publish)
+
+    p = sub.add_parser("promote", help="merge staging into main and push")
+    p.add_argument("--source", default="staging")
+    p.add_argument("--target", default="main")
+    p.add_argument("--no-push", action="store_true")
+    p.add_argument("--allow-dirty", action="store_true")
+    p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.set_defaults(func=cmd_promote)
 
     return parser
 

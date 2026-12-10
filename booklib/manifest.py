@@ -35,6 +35,18 @@ def metadata_path_for(txt_path: Path) -> Path:
     """Sidecar metadata file for a given book .txt -- same folder, same stem, .meta.json suffix."""
     return txt_path.with_name(txt_path.stem + ".meta.json")
 
+def _clean_metadata_value(value):
+    # Titles/authors from Gutenberg or PDFs can contain newlines; the manifest
+    # and the in-game display expect single-line strings.
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return value
+
+
+def _sanitize_metadata(data: dict) -> dict:
+    return {key: _clean_metadata_value(value) for key, value in data.items() if value}
+
+
 def write_book_metadata(txt_path: Path, metadata: dict):
     """
     Writes a small sidecar JSON next to a book's .txt file
@@ -47,7 +59,7 @@ def write_book_metadata(txt_path: Path, metadata: dict):
     meta_path = metadata_path_for(txt_path)
     # Only record what's actually known, an empty/None field is omitted
     # rather than written as null, so callers can just check truthiness.
-    clean = {k: v for k, v in metadata.items() if v}
+    clean = _sanitize_metadata(metadata)
     atomic_write_text(meta_path, json.dumps(clean, indent=2, ensure_ascii=False))
 
 def read_book_metadata(txt_path: Path) -> dict:
@@ -56,7 +68,7 @@ def read_book_metadata(txt_path: Path) -> dict:
     if not meta_path.exists():
         return {}
     try:
-        return json.loads(meta_path.read_text(encoding="utf-8"))
+        return _sanitize_metadata(json.loads(meta_path.read_text(encoding="utf-8")))
     except Exception:
         return {}
 

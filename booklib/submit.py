@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -197,6 +198,13 @@ def promote_submission(
 
 
 # --- pull request helpers ---------------------------------------------------
+@dataclass
+class PrPlan:
+    branch: str
+    commands: list[list[str]]
+    existing_pr_url: str | None = None
+
+
 def branch_name(directory: Path) -> str:
     return f"submission/{Path(directory).name}"
 
@@ -219,9 +227,9 @@ def pr_body(directory: Path) -> str:
     )
 
 
-def _origin_owner(repo_root: Path) -> str | None:
+def _origin_owner(repo_root: Path, runner=subprocess.run) -> str | None:
     try:
-        url = subprocess.run(
+        url = runner(
             ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
             capture_output=True, text=True, timeout=10, check=True,
         ).stdout.strip()
@@ -231,7 +239,51 @@ def _origin_owner(repo_root: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def pr_commands(directory: Path, repo: str | None = None, base_branch: str | None = None) -> list[list[str]]:
+def _github_login(runner=subprocess.run) -> str | None:
+    try:
+        result = runner(
+            ["gh", "api", "user", "-q", ".login"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def check_fork(repo_root: Path, repo: str | None = None, runner=subprocess.run) -> tuple[bool, str]:
+    """Make sure ``origin`` is the contributor's fork, not the upstream repo."""
+    repo = repo or config.SUBMISSION_REPO
+    upstream_owner = repo.split("/")[0]
+    origin_owner = _origin_owner(repo_root, runner)
+    if origin_owner is None:
+        return False, f"no 'origin' remote in {repo_root}; clone your fork of {repo} first"
+
+    login = _github_login(runner)
+    if login is None:
+        return False, "could not determine your GitHub login; run 'gh auth login' first"
+
+    if origin_owner.lower() != login.lower():
+        if origin_owner.lower() == upstream_owner.lower():
+            return False, (
+                f"'origin' is the upstream {repo}, not your fork. Fork it first:\n"
+                f"  gh repo fork {repo} --clone --remote"
+            )
+        return False, f"'origin' is {origin_owner}, but you are {login}; point origin at your fork"
+    return True, ""
+
+
+def _branch_exists(repo_root: Path, branch: str, runner=subprocess.run) -> bool:
+    result = runner(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", branch],
+        capture_output=True, text=True, timeout=30,
+    )
+    return result.returncode == 0
+
+
+def pr_commands(directory: Path, repo: str | None = None, base_branch: str | None = None,
+                branch_exists: bool = False) -> list[list[str]]:
     directory = Path(directory)
     repo_root = directory.parent.parent
     repo = repo or config.SUBMISSION_REPO
@@ -240,9 +292,14 @@ def pr_commands(directory: Path, repo: str | None = None, base_branch: str | Non
     relative = directory.relative_to(repo_root)
     owner = _origin_owner(repo_root)
 
-    commands = [
-        ["git", "-C", str(repo_root), "checkout", base_branch],
-        ["git", "-C", str(repo_root), "checkout", "-b", branch],
+    if branch_exists:
+        commands = [["git", "-C", str(repo_root), "checkout", branch]]
+    else:
+        commands = [
+            ["git", "-C", str(repo_root), "checkout", base_branch],
+            ["git", "-C", str(repo_root), "checkout", "-b", branch],
+        ]
+    commands += [
         ["git", "-C", str(repo_root), "add", str(relative)],
         ["git", "-C", str(repo_root), "commit", "-s", "-m", pr_title(directory)],
         ["git", "-C", str(repo_root), "push", "-u", "origin", branch],
@@ -255,12 +312,75 @@ def pr_commands(directory: Path, repo: str | None = None, base_branch: str | Non
     return commands
 
 
+def _run(command: list[str], runner=subprocess.run):
+    result = runner(command, capture_output=True, text=True, timeout=120)
+    if result.returncode != 0:
+        output = (result.stderr or result.stdout or "").strip()
+        raise SubmissionError(f"command failed ({result.returncode}): {' '.join(command)}\n{output}")
+    return result
+
+
+def _existing_pr_url(repo: str, branch: str, owner: str | None = None, runner=subprocess.run) -> str | None:
+    head = f"{owner}:{branch}" if owner else branch
+    try:
+        result = runner(
+            ["gh", "pr", "list", "--repo", repo, "--head", head, "--json", "url", "-q", ".[0].url"],
+            capture_output=True, text=True, timeout=60,
+        )
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
 def open_pr(directory: Path, repo: str | None = None, base_branch: str | None = None,
-            confirm: bool = False, runner=subprocess.run) -> list[list[str]]:
-    """Return the commands, and run them only when ``confirm`` is true."""
-    commands = pr_commands(directory, repo=repo, base_branch=base_branch)
+            confirm: bool = False, runner=subprocess.run) -> PrPlan:
+    """Plan the PR commands, and run them only when ``confirm`` is true.
+
+    Safe to rerun: an existing branch is checked out (not recreated), a no-op
+    commit is tolerated, and an already-open PR is reported instead of failing.
+    """
+    directory = Path(directory)
+    repo_root = directory.parent.parent
+    repo = repo or config.SUBMISSION_REPO
+    base_branch = base_branch or config.SUBMISSION_BASE_BRANCH
+    branch = branch_name(directory)
+    branch_exists = _branch_exists(repo_root, branch, runner)
+
     if not confirm:
-        return commands
-    for command in commands:
-        runner(command, check=True, timeout=120)
-    return commands
+        return PrPlan(branch, pr_commands(directory, repo, base_branch, branch_exists))
+
+    ok, message = check_fork(repo_root, repo, runner)
+    if not ok:
+        raise SubmissionError(message)
+
+    if branch_exists:
+        _run(["git", "-C", str(repo_root), "checkout", branch], runner)
+    else:
+        _run(["git", "-C", str(repo_root), "checkout", base_branch], runner)
+        _run(["git", "-C", str(repo_root), "checkout", "-b", branch], runner)
+
+    relative = directory.relative_to(repo_root)
+    _run(["git", "-C", str(repo_root), "add", str(relative)], runner)
+
+    commit = runner(
+        ["git", "-C", str(repo_root), "commit", "-s", "-m", pr_title(directory)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if commit.returncode != 0 and "nothing to commit" not in (commit.stdout + commit.stderr).lower():
+        raise SubmissionError(f"git commit failed: {(commit.stderr or commit.stdout).strip()}")
+
+    _run(["git", "-C", str(repo_root), "push", "-u", "origin", branch], runner)
+
+    owner = _origin_owner(repo_root, runner)
+    existing = _existing_pr_url(repo, branch, owner, runner)
+    if existing:
+        return PrPlan(branch, [], existing_pr_url=existing)
+
+    create = ["gh", "pr", "create", "--repo", repo, "--base", base_branch,
+              "--title", pr_title(directory), "--body", pr_body(directory)]
+    if owner:
+        create += ["--head", f"{owner}:{branch}"]
+    _run(create, runner)
+    return PrPlan(branch, [create])

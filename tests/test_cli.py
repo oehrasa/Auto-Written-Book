@@ -35,6 +35,8 @@ class CliTests(unittest.TestCase):
             ["cache", "list"],
             ["cache", "prune"],
             ["cache", "clear"],
+            ["promote"],
+            ["submit", "--gutenberg-id", "1", "--gutenberg-id", "2"],
         )
         for argv in cases:
             namespace = awb.build_parser().parse_args(argv)
@@ -131,6 +133,21 @@ class DownloadCacheTests(unittest.TestCase):
     def test_get_rejects_non_http_schemes(self):
         with self.assertRaises(ValueError):
             gs._get("file:///etc/passwd", timeout=1)
+
+
+class ParallelTests(unittest.TestCase):
+    def test_map_ordered_preserves_input_order(self):
+        from booklib import parallel
+
+        self.assertEqual(parallel.map_ordered(str, [3, 1, 2], workers=2), ["3", "1", "2"])
+        self.assertEqual(parallel.map_ordered(str, [], workers=2), [])
+
+    def test_extract_many_sequential(self):
+        from booklib import parallel
+
+        with patch("pdfcon.pdf_to_text", return_value="TEXT"):
+            result = parallel.extract_many([Path("a.pdf"), Path("b.pdf")], workers=1)
+        self.assertEqual(result, {Path("a.pdf"): "TEXT", Path("b.pdf"): "TEXT"})
 
 
 if __name__ == "__main__":

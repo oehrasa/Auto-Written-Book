@@ -108,6 +108,17 @@ class AtomicWriteTests(unittest.TestCase):
             conv.write_book_metadata(path, {"title": "T", "author": "A", "empty": None})
             self.assertEqual(conv.read_book_metadata(path), {"title": "T", "author": "A"})
 
+    def test_metadata_strings_collapse_to_one_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Book V1P.txt"
+            path.write_text("x")
+            conv.write_book_metadata(path, {"title": "Line one\nLine two", "author": "  A   B "})
+            self.assertEqual(conv.read_book_metadata(path), {"title": "Line one Line two", "author": "A B"})
+            # Existing sidecars are sanitized on read too.
+            meta_path = conv.metadata_path_for(path)
+            meta_path.write_text('{"title": "old\\nvalue"}', encoding="utf-8")
+            self.assertEqual(conv.read_book_metadata(path)["title"], "old value")
+
 
 class ScraperHelperTests(unittest.TestCase):
     def test_decode_cp1252(self):
