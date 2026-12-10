@@ -4,7 +4,8 @@ import re
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from xml.etree import ElementTree
+
+from defusedxml import ElementTree
 
 SUPPORTED_IMPORT_SUFFIXES = {".txt", ".md", ".markdown", ".epub"}
 

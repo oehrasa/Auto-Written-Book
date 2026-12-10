@@ -1,0 +1,8 @@
+# Critical paths: changes here need the maintainer's review.
+/.github/                     @oehrasa
+/booklib/submission_rules.py  @oehrasa
+/booklib/submit.py            @oehrasa
+/booklib/settings.py          @oehrasa
+/pyproject.toml               @oehrasa
+/requirements.txt             @oehrasa
+/tools/                       @oehrasa
