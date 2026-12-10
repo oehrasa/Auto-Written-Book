@@ -3,6 +3,6 @@ pdfplumber>=0.9.0
 pypdf>=5.0.0
 pypdfium2>=4.0.0
 pytesseract>=0.3.10
-tomli>=2.0; python_version < "3.11"
+tomli>=2.5.0; python_version < "3.11"
 textual>=5.0
 defusedxml>=0.7.1
