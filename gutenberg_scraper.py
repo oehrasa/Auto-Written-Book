@@ -119,8 +119,11 @@ def mark_saved(gutenberg_id: str):
 
 
 def _get(url: str, timeout: int, show_progress: bool = False, description: str | None = None) -> bytes:
+    scheme = urllib.parse.urlparse(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"refusing to fetch non-http(s) URL: {url}")
     request = urllib.request.Request(url, headers=REQUEST_HEADERS)
-    with urllib.request.urlopen(request, timeout=timeout) as resp:
+    with urllib.request.urlopen(request, timeout=timeout) as resp:  # nosec B310 - scheme restricted to http/https above
         if not (show_progress and console.is_terminal):
             return resp.read()
 
@@ -320,7 +323,7 @@ def search_catalog_offline(query: str, language: str | None = None) -> list[dict
         params.append(language)
 
     sql = (
-        f"SELECT id, title, authors FROM books WHERE {' AND '.join(clauses)} "
+        f"SELECT id, title, authors FROM books WHERE {' AND '.join(clauses)} "  # nosec B608 - static clause fragments only; values are bound parameters
         "ORDER BY CASE WHEN lower(title) LIKE ? THEN 0 ELSE 1 END, title LIMIT ?"
     )
     params.extend([f"%{query.lower()}%", str(CATALOG_MAX_RESULTS)])

@@ -128,6 +128,10 @@ class DownloadCacheTests(unittest.TestCase):
         self.assertEqual(gs.gutenberg_id_from_url("https://h/files/42/42-0.txt"), "42")
         self.assertIsNone(gs.gutenberg_id_from_url("https://h/index.json"))
 
+    def test_get_rejects_non_http_schemes(self):
+        with self.assertRaises(ValueError):
+            gs._get("file:///etc/passwd", timeout=1)
+
 
 if __name__ == "__main__":
     unittest.main()
