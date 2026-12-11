@@ -262,6 +262,8 @@ class BookApp(App):
                     yield Button("Rename group", id="rename-group")
                     yield Button("Renumber", id="renumber-group")
                     yield Button("Delete", id="delete-books", variant="error")
+                    yield Button("Restore backups", id="restore-backups")
+                    yield Button("Restore tracked", id="restore-git")
                 yield Static("", id="library-status")
                 yield Static(
                     "Controls: Space select • A select all • X clear",
@@ -319,13 +321,13 @@ class BookApp(App):
         """Show a confirmation modal; ``callback(bool)`` runs on dismissal."""
         self.push_screen(ConfirmModal(message, label), callback=callback)
 
-    def _maintainer_fn(self, name: str):
+    def _maintainer_fn(self, name: str, status_widget: str = "#submission-status"):
         if self.role != ROLE_MAINTAINER:
-            self._set_status("#submission-status", "Denied: switch to Maintainer mode for this action (GitHub permissions still apply).")
+            self._set_status(status_widget, "Denied: switch to Maintainer mode for this action (GitHub permissions still apply).")
             return None
         fn = getattr(self.services, name, None)
         if fn is None:
-            self._set_status("#submission-status", "Denied: maintainer service is unavailable in this TUI configuration.")
+            self._set_status(status_widget, "Denied: maintainer service is unavailable in this TUI configuration.")
             return None
         return fn
 
@@ -1044,6 +1046,10 @@ class BookApp(App):
             self.renumber_selected_group()
         elif button == "delete-books":
             self.delete_selected_books()
+        elif button == "restore-backups":
+            self.restore_backups_clicked()
+        elif button == "restore-git":
+            self.restore_git_clicked()
 
     def _focus_pane_table(self, pane_id: str) -> None:
         selectors = {
@@ -1620,6 +1626,76 @@ class BookApp(App):
         self.confirm_action(
             f"Rename group '{row['group']}' to '{new_name}'?", "Rename group", _after
         )
+
+    def restore_backups_clicked(self) -> None:
+        fn = self._maintainer_fn("restore_backups", "#library-status")
+        if fn is None:
+            return
+        self._set_status("#library-status", "Restoring missing files from backups…")
+        self.restore_backups_worker()
+
+    @work(thread=True, exclusive=True, group="library-restore")
+    def restore_backups_worker(self) -> None:
+        fn = getattr(self.services, "restore_backups")
+        try:
+            restored = fn()
+            count = len(restored)
+            error = None
+        except Exception as e:
+            count, error = 0, str(e)
+        self.call_from_thread(self._after_restore_backups, count, error)
+
+    def _after_restore_backups(self, count: int, error: str | None) -> None:
+        if error:
+            self._set_status("#library-status", f"Restore from backups failed: {error}")
+            return
+        rebuilt = self.services.rebuild_index()
+        self._set_status_next_refresh(
+            "#library-status",
+            f"Restored {count} missing file(s) from backups; index rebuilt ({rebuilt} books).",
+        )
+        self.refresh_all()
+
+    def restore_git_clicked(self) -> None:
+        fn = self._maintainer_fn("restore_from_git", "#library-status")
+        if fn is None:
+            return
+
+        def _after(confirmed: bool) -> None:
+            if not confirmed:
+                self._set_status("#library-status", "Restore tracked cancelled.")
+                return
+            self.restore_git_worker()
+
+        self.confirm_action(
+            "Restore all tracked files to the last committed state?\n\n"
+            "This discards uncommitted tracked deletions and modifications in the "
+            "library (including index.json). Untracked files are left alone.",
+            "Restore tracked files",
+            _after,
+        )
+
+    @work(thread=True, exclusive=True, group="library-restore")
+    def restore_git_worker(self) -> None:
+        fn = getattr(self.services, "restore_from_git")
+        try:
+            result = fn()
+            error = None
+        except Exception as e:
+            result, error = {}, str(e)
+        self.call_from_thread(self._after_restore_git, result, error)
+
+    def _after_restore_git(self, result: dict, error: str | None) -> None:
+        if error:
+            self._set_status("#library-status", f"Restore tracked failed: {error}")
+            return
+        rebuilt = self.services.rebuild_index()
+        before = (result.get("before") or {}).get("count", "?")
+        self._set_status_next_refresh(
+            "#library-status",
+            f"Tracked files restored (was {before} dirty); index rebuilt ({rebuilt} books).",
+        )
+        self.refresh_all()
 
     def renumber_selected_group(self) -> None:
         if self.role != ROLE_MAINTAINER:

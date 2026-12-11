@@ -33,6 +33,7 @@ class TuiServices:
     repo_status: Callable[[], dict] | None = None
     list_library: Callable[[str], list[dict]] | None = None
     delete_books: Callable[[list], int] | None = None
+    list_backups: Callable[[], list[dict]] | None = None
     rename_group: Callable[[str, str], str] | None = None
     renumber_group: Callable[[str], int] | None = None
     health_check: Callable[[], list[str]] | None = None
@@ -44,6 +45,8 @@ class TuiServices:
     publish_submissions: Callable[[list], list[Path]] | None = None
     commit_paths: Callable[..., dict] | None = None
     promote_staging: Callable[[], dict] | None = None
+    restore_backups: Callable[[], list[str]] | None = None
+    restore_from_git: Callable[[], dict] | None = None
 
 
 def default_services(role: str = "contributor") -> TuiServices:
@@ -175,6 +178,16 @@ def default_services(role: str = "contributor") -> TuiServices:
             for book in books
         ]
 
+    def list_backups():
+        root = config.STATE_DIR / "backups"
+        if not root.exists():
+            return []
+        rows = []
+        for directory in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True):
+            files = [p for p in directory.rglob("*") if p.is_file()]
+            rows.append({"stamp": directory.name, "path": str(directory), "count": len(files)})
+        return rows
+
     def delete_books(paths):
         count = 0
         for path in paths:
@@ -291,6 +304,7 @@ def default_services(role: str = "contributor") -> TuiServices:
         repo_status=repo_status,
         list_library=list_library,
         delete_books=delete_books,
+        list_backups=list_backups,
         rename_group=rename_group,
         renumber_group=renumber_group,
         health_check=health_check,
@@ -318,8 +332,31 @@ def default_services(role: str = "contributor") -> TuiServices:
 
             return gitpub.promote(config.DATA_REPO_DIR, source="staging", target="main", push=True)
 
+        def restore_backups():
+            """Copy backup files that are missing from the library (never overwrites)."""
+            root = config.STATE_DIR / "backups"
+            restored: list[str] = []
+            if not root.exists():
+                return restored
+            for backup_file in sorted(p for p in root.rglob("*") if p.is_file()):
+                parts = backup_file.parts
+                if "backups" not in parts:
+                    continue
+                rel = Path(*parts[parts.index("backups") + 2:])
+                if not (config.DATA_REPO_DIR / rel).exists():
+                    library.restore_backup(backup_file, config.DATA_REPO_DIR)
+                    restored.append(str(rel))
+            return restored
+
+        def restore_from_git():
+            from .. import gitpub
+
+            return gitpub.restore_worktree(config.DATA_REPO_DIR)
+
         services.publish_submissions = publish_submissions
         services.commit_paths = commit_paths
         services.promote_staging = promote_staging
+        services.restore_backups = restore_backups
+        services.restore_from_git = restore_from_git
 
     return services

@@ -44,7 +44,7 @@ Screen meanings:
 | **Processing** | “Process selected locally” downloads/extracts, cleans and writes local `.txt` files; progress bar + per-item stage (download/extract/clean/write), elapsed/heartbeat, and “Stop after current” show whether it is still working | Does not rebuild index, commit, push, open a PR, or publish |
 | **Submissions** (contributor) | Prepare/validate a raw bundle and open its PR | Does not clean or publish |
 | **Submissions** (maintainer) | Publish selected submissions (verify + clean), rebuild index, commit staging, promote to `main`; the publish-plan panel lists the selected bundle, problems and pending commit paths | Each step is separate and confirmed |
-| **Library** | Search books; maintainer rename/renumber/delete (with backup + confirmation) | Delete/rename are not contributor actions |
+| **Library** | Search books; maintainer rename/renumber/delete (with backup + confirmation), restore missing files from TUI backups, or restore tracked files from git (confirmed, discards uncommitted tracked changes) | Delete/rename/restore are not contributor actions |
 
 Suggested maintainer sequence for a submission:
 
@@ -213,5 +213,6 @@ provenance-checked content reaches the served branch.
 
 - **`origin` is the upstream repo, not your fork** – `gh repo fork oehrasa/Ashurbanipal --clone --remote`.
 - **`gh auth login` required** – the tool needs GitHub CLI auth to open the PR.
+- **Accidentally deleted library books** – if nothing was committed, use Library → **Restore tracked** (restores tracked files/index from git) and/or **Restore backups** (copies missing files from `~/.cache/awb/backups`, never overwrites), then Rebuild index. Do not commit the deletions.
 - **Windows CRLF rejected as control characters** – normalizing to LF is handled by `awb submit`; use the latest version.
 - **PyPI upload: `400 Non-user identities cannot create new projects`** – the trusted publisher's project name must match `[project] name` exactly.

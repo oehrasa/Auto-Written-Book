@@ -69,6 +69,13 @@ class GitOpsTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             gitpub.promote(self.work, push=False)
 
+    def test_restore_worktree_reverts_tracked_deletion(self):
+        (self.work / "a.txt").unlink()
+        self.assertEqual(gitpub.repo_status(self.work)["count"], 1)
+        result = gitpub.restore_worktree(self.work)
+        self.assertTrue((self.work / "a.txt").exists())
+        self.assertFalse(result["after"]["dirty"])
+
     def test_promote_rejects_same_branch(self):
         with self.assertRaises(ValueError):
             gitpub.promote(self.work, source="main", target="main")

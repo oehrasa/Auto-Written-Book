@@ -77,6 +77,19 @@ def repo_status(repo_root: Path, runner=None) -> dict:
     return {"branch": branch, "dirty": bool(changed), "changed": changed, "count": len(changed)}
 
 
+def restore_worktree(repo_root: Path, runner=None) -> dict:
+    """Discard uncommitted tracked changes/deletions (``git restore --worktree .``).
+
+    Untracked files are left alone. Returns before/after status snapshots.
+    """
+    runner = runner or subprocess.run
+    repo_root = Path(repo_root)
+    before = repo_status(repo_root, runner)
+    _run_git(["git", "-C", str(repo_root), "restore", "--worktree", "."], runner)
+    after = repo_status(repo_root, runner)
+    return {"before": before, "after": after}
+
+
 def _run_git(command: list[str], runner):
     result = runner(command, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:

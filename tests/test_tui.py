@@ -59,6 +59,8 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             commit_paths=lambda paths, message, push=False: self.calls.append(("commit", list(paths), push)) or {"committed": True, "pushed": True, "branch": "staging"},
             promote_staging=lambda: self.calls.append(("promote",)) or {"merged": "origin/staging -> main", "pushed": True},
             duplicate_index=lambda: dict(self.dup_index),
+            restore_backups=lambda: self.calls.append(("restore-backups",)) or ["a.txt", "b.txt"],
+            restore_from_git=lambda: self.calls.append(("restore-git",)) or {"before": {"count": 2}, "after": {"count": 0}},
             fetch_origin=lambda: self.calls.append(("fetch-origin",)),
         )
 
@@ -368,6 +370,47 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.click("#confirm-no")
             await pilot.pause()
             self.assertFalse([c for c in self.calls if c[0] == "delete"])
+
+    async def test_restore_backups_maintainer(self):
+        app = BookApp(services=self.services, role="maintainer")
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-library"
+            await pilot.pause()
+            await pilot.click("#restore-backups")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn(("restore-backups",), self.calls)
+            self.assertIn("Restored 2", str(app.query_one("#library-status", Static).render()))
+
+    async def test_restore_backups_contributor_denied(self):
+        app = BookApp(services=self.services)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-library"
+            await pilot.pause()
+            await pilot.click("#restore-backups")
+            await pilot.pause()
+            self.assertFalse([c for c in self.calls if c[0] == "restore-backups"])
+            self.assertIn("Denied", str(app.query_one("#library-status", Static).render()))
+
+    async def test_restore_tracked_requires_confirmation(self):
+        app = BookApp(services=self.services, role="maintainer")
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-library"
+            await pilot.pause()
+            await pilot.click("#restore-git")
+            await pilot.pause()
+            await pilot.click("#confirm-no")
+            await pilot.pause()
+            self.assertFalse([c for c in self.calls if c[0] == "restore-git"])
+            await pilot.click("#restore-git")
+            await pilot.pause()
+            await pilot.click("#confirm-yes")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn(("restore-git",), self.calls)
 
     async def test_health_and_cache_tools(self):
         app = BookApp(services=self.services)
