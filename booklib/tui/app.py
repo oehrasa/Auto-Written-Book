@@ -92,6 +92,7 @@ class BookApp(App):
     CSS_PATH = "app.tcss"
     TITLE = "Auto-Written-Book"
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-tall")]
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("ctrl+r", "run_queue", "Process selected"),
@@ -153,11 +154,11 @@ class BookApp(App):
                 yield Static("Loading…", id="dashboard")
                 with Horizontal(classes="buttons"):
                     yield Button("Add books", id="go-add", variant="primary")
-                    yield Button("Processing queue", id="go-queue")
+                    yield Button("Processing", id="go-queue")
                     yield Button("Submissions / PR", id="go-submissions")
                     yield Button("Library", id="go-library")
                 with Horizontal(classes="buttons"):
-                    yield Button("Run health check", id="health")
+                    yield Button("Health check", id="health")
                     yield Button("Cache stats", id="cache-stats")
                 yield Log(id="home-log")
 
@@ -177,14 +178,14 @@ class BookApp(App):
                         id="search-backend",
                     )
                     yield Button("Search", id="search", variant="primary")
-                    yield Button("Refresh sources", id="refresh-sources")
+                    yield Button("Refresh", id="refresh-sources")
                 with Horizontal(classes="main-split"):
                     with Vertical(classes="main-column"):
                         yield DataTable(id="source-table")
                         with Horizontal(classes="buttons"):
-                            yield Button("Select all filtered", id="select-all")
-                            yield Button("Clear selection", id="clear-selection")
-                            yield Button("Add selected to queue", id="add-selected", variant="primary")
+                            yield Button("Select all", id="select-all")
+                            yield Button("Clear", id="clear-selection")
+                            yield Button("Queue selected", id="add-selected", variant="primary")
                         yield Static("", id="source-status")
                         yield Static(
                             "Controls: Space toggle • A select all • X clear • Enter toggle • Tab move focus • ? help",
@@ -208,15 +209,15 @@ class BookApp(App):
                 )
                 yield DataTable(id="queue-table")
                 with Horizontal(classes="buttons"):
-                    yield Button("Process selected locally", id="run-queue", variant="primary")
-                    yield Button("Retry selected failed", id="retry-selected")
-                    yield Button("Remove selected", id="remove-selected")
-                    yield Button("Clear completed", id="clear-done")
+                    yield Button("Process locally", id="run-queue", variant="primary")
+                    yield Button("Retry failed", id="retry-selected")
+                    yield Button("Remove", id="remove-selected")
+                    yield Button("Clear done", id="clear-done")
                 yield Static("", id="queue-status")
                 with Horizontal(classes="queue-progress-row"):
                     yield ProgressBar(id="queue-progress", total=1, show_eta=False)
                     yield Static("Not processing", id="queue-current")
-                    yield Button("Stop after current", id="cancel-queue")
+                    yield Button("Stop", id="cancel-queue")
                 yield Static(
                     "Controls: Space select jobs • A select all • X clear • Ctrl+R process selected",
                     classes="controls",
@@ -232,14 +233,14 @@ class BookApp(App):
                 yield DataTable(id="submission-table")
                 with Horizontal(classes="buttons", id="contributor-actions"):
                     yield Input(placeholder="Gutenberg ID(s), comma-separated", id="submission-ids")
-                    yield Button("Prepare submission", id="prepare-submission", variant="primary")
-                    yield Button("Validate selected bundle", id="validate-submission")
-                    yield Button("Open pull request", id="open-pr")
+                    yield Button("Prepare", id="prepare-submission", variant="primary")
+                    yield Button("Validate", id="validate-submission")
+                    yield Button("Open PR", id="open-pr")
                 with Horizontal(classes="buttons", id="maintainer-actions"):
-                    yield Button("Publish selected (verify + clean)", id="publish-selected", variant="warning")
+                    yield Button("Publish selected", id="publish-selected", variant="warning")
                     yield Button("Rebuild index", id="rebuild")
                     yield Button("Commit staging", id="commit-staging")
-                    yield Button("Promote staging → main", id="promote-main", variant="error")
+                    yield Button("Promote to main", id="promote-main", variant="error")
                 yield Static("", id="submission-status")
                 yield Static("Publish plan will appear here after selecting a bundle.", id="publish-plan")
                 yield Log(id="submission-log")
@@ -252,9 +253,9 @@ class BookApp(App):
                 yield DataTable(id="library-table")
                 with Horizontal(classes="buttons"):
                     yield Input(placeholder="New group name (for rename)", id="rename-group-input")
-                    yield Button("Rename selected group", id="rename-group")
-                    yield Button("Renumber selected group", id="renumber-group")
-                    yield Button("Delete selected books", id="delete-books", variant="error")
+                    yield Button("Rename group", id="rename-group")
+                    yield Button("Renumber", id="renumber-group")
+                    yield Button("Delete", id="delete-books", variant="error")
                 yield Static("", id="library-status")
                 yield Static(
                     "Controls: Space select • A select all • X clear",
@@ -268,15 +269,21 @@ class BookApp(App):
         self.query_one("#submission-table", DataTable).add_columns("", "Gutenberg", "Bundle folder", "SHA-256", "Valid", "Problems")
         self.query_one("#library-table", DataTable).add_columns("", "Group", "File", "Title", "Author")
         self._apply_role_visibility()
+        self._apply_source_control_visibility()
         self.set_interval(0.5, self._tick_queue_clock)
         self.refresh_all()
 
     # --- role handling ------------------------------------------------------
+    def _apply_source_control_visibility(self) -> None:
+        gutenberg = self._source_kind == "gutenberg"
+        for widget_id in ("query", "search-backend", "search"):
+            self.query_one(f"#{widget_id}").display = gutenberg
+
     def _apply_role_visibility(self) -> None:
         maintainer = self.role == ROLE_MAINTAINER
         self.query_one("#maintainer-actions", Horizontal).display = maintainer
         self.query_one("#add-selected", Button).label = (
-            "Add selected to queue" if maintainer else "Prepare submission(s)"
+            "Queue selected" if maintainer else "Prepare submissions"
         )
         summary = self.query_one("#repo-summary", Static)
         branch = self._repo_status.get("branch", "?")
@@ -494,8 +501,8 @@ class BookApp(App):
         count = len(self._selection)
         button = self.query_one("#add-selected", Button)
         button.label = (
-            f"Add {count} selected to queue" if self.role == ROLE_MAINTAINER
-            else f"Prepare {count} submission(s)"
+            f"Queue {count} selected" if self.role == ROLE_MAINTAINER
+            else f"Prepare {count}"
         )
         button.disabled = count == 0
         self._set_status("#source-status", f"{len(self._source_rows)} row(s) • {count} selected")
@@ -781,6 +788,7 @@ class BookApp(App):
             self._switch_role(new_role)
         elif event.select.id == "source-kind" and not self._setting_role:
             self._source_kind = str(event.value)
+            self._apply_source_control_visibility()
             self._rebuild_source_rows(keep_selection=False)
             self._update_inspector()
 

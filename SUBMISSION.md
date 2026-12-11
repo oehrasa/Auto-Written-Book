@@ -29,6 +29,12 @@ for confirmation and is **only a UI preference**: it grants no GitHub rights.
 Publish/commit/promote/delete actions still require confirmation and your real
 git/GitHub permissions; GitHub branch protection remains the security boundary.
 
+The TUI needs at least an **80×24** terminal. Verify its layout at several sizes with:
+
+```bash
+python scripts/verify_tui.py
+```
+
 Screen meanings:
 
 | Screen | What it does | What it does *not* do |

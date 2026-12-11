@@ -61,9 +61,13 @@ DataTable {
 }
 
 #inspector {
-    height: 12;
+    height: 8;
     overflow-y: auto;
     padding-bottom: 1;
+}
+
+Screen.-short #inspector {
+    height: 5;
 }
 
 .query-row {
@@ -80,8 +84,14 @@ DataTable {
 }
 
 .buttons {
-    height: 3;
+    layout: grid;
+    grid-size: 2;
+    height: auto;
     padding: 1 0;
+}
+
+.buttons Button {
+    width: 1fr;
 }
 
 Input {
@@ -99,11 +109,6 @@ Input {
 
 Button {
     margin: 0 1 0 0;
-    min-width: 18;
-}
-
-#add-selected {
-    min-width: 34;
 }
 
 .explain {
@@ -194,4 +199,39 @@ Screen.-narrow .inspector-column {
 
 Screen.-narrow #inspector {
     height: 4;
+}
+
+Screen.-narrow #queue-current {
+    width: 24;
+}
+
+Screen.-short.-narrow .inspector-column {
+    height: 8;
+}
+
+Screen.-short.-narrow #bulk-group,
+Screen.-short.-narrow #bulk-base,
+Screen.-short.-narrow #add-help {
+    display: none;
+}
+
+Screen.-narrow #tab-home .buttons {
+    grid-size: 4;
+}
+
+Screen.-narrow #maintainer-actions,
+Screen.-narrow #contributor-actions {
+    grid-size: 4;
+}
+
+Screen.-short .buttons {
+    padding: 0;
+}
+
+Screen.-short Log {
+    height: 5;
+}
+
+Screen.-short #publish-plan {
+    height: 6;
 }

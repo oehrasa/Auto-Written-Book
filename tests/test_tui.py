@@ -315,6 +315,12 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             log = app.query_one("#home-log")
             self.assertIn("python", "\n".join(str(line) for line in log.lines))
+    async def test_layout_harness_80x24(self):
+        from scripts.verify_tui import verify_case
+
+        for role in ("contributor", "maintainer"):
+            issues = await verify_case((80, 24), role, None)
+            self.assertEqual([], issues, f"{role}: {issues}")
 
 
 if __name__ == "__main__":
