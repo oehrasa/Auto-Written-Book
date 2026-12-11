@@ -108,6 +108,19 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append(("rebuild",))
         return 3
 
+    async def _wait_and_click(self, app, pilot, selector: str) -> None:
+        """Click a modal button once it actually exists/is laid out (slow Windows CI)."""
+        for _ in range(60):
+            try:
+                widget = app.query_one(selector)
+            except Exception:
+                await pilot.pause()
+                continue
+            if widget.display and widget.region.width > 0:
+                break
+            await pilot.pause()
+        await pilot.click(selector)
+
     async def test_boot_contributor_dashboard_and_tables(self):
         app = BookApp(services=self.services)
         async with app.run_test(size=(140, 50)) as pilot:
@@ -290,7 +303,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.click("#select-all")
             await pilot.click("#add-selected")
             await pilot.pause()
-            await pilot.click("#confirm-no")
+            await self._wait_and_click(app, pilot, "#confirm-no")
             await pilot.pause()
             self.assertFalse([c for c in self.calls if c[0] == "enqueue-many"])
 
@@ -313,7 +326,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.click("#publish-selected")
             await pilot.pause()
-            await pilot.click("#confirm-yes")
+            await self._wait_and_click(app, pilot, "#confirm-yes")
             await app.workers.wait_for_complete()
             await pilot.pause()
             self.assertTrue([c for c in self.calls if c[0] == "publish"])
@@ -327,7 +340,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.click("#publish-selected")
             await pilot.pause()
-            await pilot.click("#confirm-no")
+            await self._wait_and_click(app, pilot, "#confirm-no")
             await pilot.pause()
             self.assertFalse([c for c in self.calls if c[0] == "publish"])
 
@@ -337,7 +350,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             app.query_one("#role-select", Select).value = "maintainer"
             await pilot.pause()
-            await pilot.click("#confirm-yes")
+            await self._wait_and_click(app, pilot, "#confirm-yes")
             await pilot.pause()
             self.assertEqual(app.role, "maintainer")
             self.assertTrue(app.query_one("#maintainer-actions").display)
@@ -367,7 +380,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.click("#delete-books")
             await pilot.pause()
-            await pilot.click("#confirm-no")
+            await self._wait_and_click(app, pilot, "#confirm-no")
             await pilot.pause()
             self.assertFalse([c for c in self.calls if c[0] == "delete"])
 
@@ -402,12 +415,12 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.click("#restore-git")
             await pilot.pause()
-            await pilot.click("#confirm-no")
+            await self._wait_and_click(app, pilot, "#confirm-no")
             await pilot.pause()
             self.assertFalse([c for c in self.calls if c[0] == "restore-git"])
             await pilot.click("#restore-git")
             await pilot.pause()
-            await pilot.click("#confirm-yes")
+            await self._wait_and_click(app, pilot, "#confirm-yes")
             await app.workers.wait_for_complete()
             await pilot.pause()
             self.assertIn(("restore-git",), self.calls)
