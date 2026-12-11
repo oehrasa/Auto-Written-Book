@@ -383,4 +383,4 @@ def open_pr(directory: Path, repo: str | None = None, base_branch: str | None = 
     if owner:
         create += ["--head", f"{owner}:{branch}"]
     _run(create, runner)
-    return PrPlan(branch, [create])
+    return PrPlan(branch, [create], existing_pr_url=_existing_pr_url(repo, branch, owner, runner))

@@ -299,7 +299,13 @@ def cmd_cache(args):
 def cmd_tui(args):
     from booklib.tui.app import BookApp
 
-    BookApp().run()
+    role = getattr(args, "role", "contributor") or "contributor"
+    if role == "maintainer":
+        print(
+            "Maintainer mode is a UI preference only. Publish/promote still require "
+            "your local credentials and confirmation; they grant no extra GitHub rights."
+        )
+    BookApp(role=role).run()
 
 
 # --- parser -----------------------------------------------------------------
@@ -371,7 +377,10 @@ def build_parser() -> argparse.ArgumentParser:
         cache_sub.add_parser(action)
     p.set_defaults(func=cmd_cache)
 
-    sub.add_parser("tui", help="interactive terminal UI").set_defaults(func=cmd_tui)
+    p = sub.add_parser("tui", help="interactive terminal UI")
+    p.add_argument("--role", choices=["contributor", "maintainer"], default="contributor",
+                   help="UI role (not authorization; GitHub permissions still apply)")
+    p.set_defaults(func=cmd_tui)
 
     p = sub.add_parser("submit", help="prepare a Gutenberg submission for Ashurbanipal")
     p.add_argument("--gutenberg-id", action="append", required=True, help="repeatable for a batch")

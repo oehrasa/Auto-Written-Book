@@ -64,7 +64,8 @@ python awb.py library list            # inspect/rename/renumber/delete library b
 python awb.py queue add gutenberg 158 # persistent, resumable import queue
 python awb.py health --network        # check deps, paths, data repo, mirror
 python awb.py config init             # write a commented config.toml
-python awb.py tui                    # interactive terminal UI
+python awb.py tui --role contributor   # interactive TUI (contributor)
+python awb.py tui --role maintainer    # interactive TUI (maintainer)
 ```
 
 To pull public-domain books from Project Gutenberg:

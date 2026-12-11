@@ -25,7 +25,15 @@ gh repo fork oehrasa/Ashurbanipal --clone=false
 
 ### 2. Submit
 
-From a clone of your fork:
+Either use the terminal UI:
+
+```bash
+awb tui --role contributor
+# Add books → Gutenberg → Space to multi-select → Prepare submission(s)
+# Submissions → Validate selected bundle → Open pull request
+```
+
+or the CLI, from a clone of your fork:
 
 ```bash
 awb submit --gutenberg-id 158 --pr
@@ -44,6 +52,9 @@ Respond to review comments and push updates. A maintainer merges it when
 accepted.
 
 ## Maintainer steps
+
+In the TUI (`awb tui --role maintainer`, Submissions tab), publish, rebuild,
+commit staging and promote are separate confirmed steps. Equivalent CLI:
 
 ```bash
 # after merging the PR into staging

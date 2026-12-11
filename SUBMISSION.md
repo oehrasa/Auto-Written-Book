@@ -9,12 +9,60 @@ There are two ways a book gets in:
 
 | Who | What they do | Can they write to `main`? |
 |---|---|---|
-| Maintainer | runs the normal pipeline, cleans and pushes | yes |
+| Maintainer | runs the normal pipeline, cleans and pushes `staging`, then promotes | only via promote (direct `main` push is an admin-only emergency bypass) |
 | Contributor | opens a PR with **raw text + provenance** | no |
 
 ---
 
-## Contributor: submit a book
+## Terminal UI (same app, two roles)
+
+Launch the role you need:
+
+```bash
+awb tui --role contributor   # find books → prepare raw submission → open PR
+awb tui --role maintainer    # find/process books, review submissions, publish, promote
+awb tui                      # defaults to contributor
+```
+
+You can also switch role from the header dropdown. Switching to Maintainer asks
+for confirmation and is **only a UI preference**: it grants no GitHub rights.
+Publish/commit/promote/delete actions still require confirmation and your real
+git/GitHub permissions; GitHub branch protection remains the security boundary.
+
+Screen meanings:
+
+| Screen | What it does | What it does *not* do |
+|---|---|---|
+| **Home** | Shows role, branch, dirty files, queue/submission/library counts and the next recommended step | — |
+| **Add books** | Multi-select PDFs, Gutenberg results or EPUB/MD/TXT files (`Space` toggles, select-all button); inspector shows suggested group/base | Does not download/process yet |
+| **Processing** | “Process selected locally” downloads/extracts, cleans and writes local `.txt` files | Does not rebuild index, commit, push, open a PR, or publish |
+| **Submissions** (contributor) | Prepare/validate a raw bundle and open its PR | Does not clean or publish |
+| **Submissions** (maintainer) | Publish selected submissions (verify + clean), rebuild index, commit staging, promote to `main` | Each step is separate and confirmed |
+| **Library** | Search books; maintainer rename/renumber/delete (with backup + confirmation) | Delete/rename are not contributor actions |
+
+Suggested maintainer sequence for a submission:
+
+```bash
+# in the TUI: Submissions → select bundle(s) → Publish selected
+#             → Rebuild index → Commit staging → Promote staging → main
+```
+
+Equivalent CLI:
+
+```bash
+awb publish --path submissions/<id> --yes --commit --push
+awb promote --yes
+```
+
+### What “only staging” means
+
+`staging` is the integration/quarantine branch: contributor PRs merge there and
+the maintainer cleans/publishes there. GitHub Pages serves **`main`**, so
+nothing becomes available in-game until `staging` is promoted to `main`.
+
+---
+
+## Contributor: submit a book (CLI)
 
 ### 0. One-time setup
 
@@ -64,7 +112,7 @@ and push. A maintainer merges when it's accepted.
 
 ---
 
-## Maintainer: review, clean and publish
+## Maintainer: review, clean and publish (CLI)
 
 ### 1. Review the PR
 

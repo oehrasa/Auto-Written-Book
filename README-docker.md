@@ -65,7 +65,7 @@ All three are interactive (`console.input()` prompts), so always use
 docker compose run --rm converter pdfcon.py
 docker compose run --rm converter gutenberg_scraper.py
 docker compose run --rm converter Backfill_gutenberg_metadata.py
-docker compose run --rm converter awb.py tui
+docker compose run --rm converter awb.py tui --role maintainer
 ```
 
 (The image's entrypoint is `python`, so just pass the script name and its

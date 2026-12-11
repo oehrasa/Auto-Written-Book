@@ -54,6 +54,29 @@ def publish_to_github(repo_root: Path):
         console.log("[dim bright_black]Skipped push -- run git add/commit/push manually when ready.[/dim bright_black]")
 
 
+def repo_status(repo_root: Path, runner=None) -> dict:
+    """Small, display-oriented git snapshot (branch + changed paths)."""
+    runner = runner or subprocess.run
+    repo_root = Path(repo_root)
+    branch = ""
+    changed: list[str] = []
+    try:
+        branch_result = runner(
+            ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=30,
+        )
+        branch = branch_result.stdout.strip() if branch_result.returncode == 0 else ""
+        status = runner(
+            ["git", "-C", str(repo_root), "status", "--porcelain=v1", "-z"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if status.returncode == 0:
+            changed = [part for part in status.stdout.split("\0") if part.strip()]
+    except Exception:
+        pass
+    return {"branch": branch, "dirty": bool(changed), "changed": changed, "count": len(changed)}
+
+
 def _run_git(command: list[str], runner):
     result = runner(command, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:

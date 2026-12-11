@@ -2,13 +2,79 @@ Screen {
     layout: vertical;
 }
 
+.topbar {
+    height: auto;
+    padding: 0 1;
+}
+
+.topbar-label {
+    width: auto;
+    padding-right: 1;
+}
+
+#role-select {
+    width: 22;
+}
+
+#repo-summary {
+    width: 1fr;
+    padding-left: 2;
+    color: $text-muted;
+}
+
 TabbedContent {
+    height: 1fr;
+}
+
+TabPane {
+    layout: vertical;
     height: 1fr;
 }
 
 DataTable {
     height: 1fr;
+    width: 1fr;
     border: round $primary;
+}
+
+.main-split {
+    height: 1fr;
+}
+
+.main-column {
+    width: 3fr;
+    height: 1fr;
+}
+
+.inspector-column {
+    width: 1fr;
+    height: 1fr;
+    border: round $accent;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.inspector-title {
+    text-style: bold;
+    padding-bottom: 1;
+}
+
+#inspector {
+    height: auto;
+    padding-bottom: 1;
+}
+
+.query-row {
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+.query-row Input {
+    width: 1fr;
+}
+
+.query-row Select {
+    width: 24;
 }
 
 .buttons {
@@ -17,14 +83,61 @@ DataTable {
 }
 
 Input {
-    margin: 1 0 0 0;
+    margin: 0 0 1 0;
+}
+
+.buttons Input {
+    width: 36;
+    margin: 0 1 0 0;
+}
+
+#rename-group-input {
+    width: 36;
 }
 
 Button {
     margin: 0 1 0 0;
 }
 
-#pdf-status, #search-status, #queue-status, #publish-status {
+.explain {
+    height: auto;
+    padding: 0 0 1 0;
+    color: $text-muted;
+}
+
+#dashboard {
+    height: auto;
+    padding: 1;
+    border: round $primary;
+    margin-bottom: 1;
+}
+
+#source-status, #queue-status, #submission-status, #library-status {
+    height: auto;
     padding: 1 0;
     color: $text-muted;
+}
+
+#add-help {
+    height: auto;
+    color: $text-muted;
+}
+
+Log {
+    height: 12;
+    border: round $surface;
+    margin-top: 1;
+}
+
+#confirm-dialog, #help-dialog {
+    width: 80%;
+    max-width: 90;
+    height: auto;
+    border: thick $error;
+    padding: 1 2;
+    background: $surface;
+}
+
+#help-dialog Static {
+    padding-bottom: 1;
 }

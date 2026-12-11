@@ -2,6 +2,10 @@
 
 The app talks to the rest of the project through this small object so tests
 can inject fakes instead of hitting the network or the real library.
+
+``role`` is a UI preference, **not** an authorization boundary: maintainer-only
+callables are omitted for contributors, and publish/promote actions still
+require confirmation plus the operator's actual git/GitHub permissions.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,42 +15,82 @@ from typing import Callable
 @dataclass
 class TuiServices:
     list_pdfs: Callable[[], list[Path]]
-    search_books: Callable[[str, str], list[dict]]  # (source, query)
-    enqueue: Callable[[str, str, str, str], dict]   # (kind, source, group, base)
+    search_books: Callable[..., list[dict]]
+    enqueue: Callable[[str, str, str, str], dict]
     list_queue: Callable[[], list[dict]]
-    run_queue: Callable[[], list]
-    retry_failed: Callable[[], int]
+    run_queue: Callable[..., list]
+    retry_failed: Callable[..., int]
     clear_done: Callable[[], int]
     rebuild_index: Callable[[], int]
 
+    enqueue_many: Callable[[list], list[dict]] | None = None
+    remove_queue: Callable[[list], int] | None = None
+    list_import_files: Callable[[], list[Path]] | None = None
+    list_submissions: Callable[[], list[dict]] | None = None
+    validate_submission: Callable[[Path], list[str]] | None = None
+    prepare_submission: Callable[..., Path] | None = None
+    open_submission_pr: Callable[[Path], str] | None = None
+    repo_status: Callable[[], dict] | None = None
+    list_library: Callable[[str], list[dict]] | None = None
+    delete_books: Callable[[list], int] | None = None
+    rename_group: Callable[[str, str], str] | None = None
+    renumber_group: Callable[[str], int] | None = None
+    health_check: Callable[[], list[str]] | None = None
+    cache_stats: Callable[[], str] | None = None
 
-def default_services() -> TuiServices:
+    # Maintainer-only (present only when built for maintainer role).
+    publish_submissions: Callable[[list], list[Path]] | None = None
+    commit_paths: Callable[..., dict] | None = None
+    promote_staging: Callable[[], dict] | None = None
+
+
+def default_services(role: str = "contributor") -> TuiServices:
     from .. import config, library, queue
 
     def list_pdfs():
         folder = Path(config.input_folder)
         return sorted(folder.glob("*.pdf")) if folder.exists() else []
 
-    def search_books(source, query):
+    def list_import_files():
+        folder = Path(config.input_folder)
+        if not folder.exists():
+            return []
+        return sorted(
+            p for p in folder.iterdir()
+            if p.is_file() and p.suffix.lower() in {".epub", ".md", ".markdown", ".txt"}
+        )
+
+    def search_books(source, query, language=None):
         import gutenberg_scraper as gs
 
         if source == "gutendex":
-            return gs.search_gutendex(query)
-        return gs.search_catalog_offline(query)
+            results = gs.search_gutendex(query, language=language)
+        else:
+            results = gs.search_catalog_offline(query, language=language)
+        saved = gs.load_saved_ids()
+        for book in results:
+            book.setdefault("already_saved", str(book.get("id")) in saved)
+        return results
 
     def enqueue(kind, source, group, base):
         return queue.ImportQueue().add(kind, source, group=group or None, base=base or None)
 
+    def enqueue_many(entries):
+        return queue.ImportQueue().add_many(entries)
+
     def list_queue():
         return queue.ImportQueue().items
 
-    def run_queue():
+    def run_queue(ids=None, progress=None):
         from .. import queue_runner
 
-        return queue_runner.run_pending()
+        return queue_runner.run_pending(on_progress=progress, selected_ids=ids)
 
-    def retry_failed():
-        return queue.ImportQueue().retry_failed()
+    def retry_failed(ids=None):
+        return queue.ImportQueue().retry_failed(ids)
+
+    def remove_queue(ids):
+        return queue.ImportQueue().remove(ids)
 
     def clear_done():
         return queue.ImportQueue().clear(queue.DONE)
@@ -54,7 +98,99 @@ def default_services() -> TuiServices:
     def rebuild_index():
         return library.rebuild_index()
 
-    return TuiServices(
+    def list_submissions():
+        from .. import submit, submission_rules
+
+        rows = []
+        for directory in submit.find_submissions():
+            try:
+                metadata, raw = submission_rules.load_submission(directory)
+                problems = submission_rules.validate_submission_dir(directory)
+                rows.append({
+                    "path": str(directory),
+                    "gutenberg_id": str(metadata.get("source_id", "?")),
+                    "title": f"Gutenberg #{metadata.get('source_id', '?')}",
+                    "sha256": str(metadata.get("content_sha256", ""))[:12],
+                    "bytes": len(raw),
+                    "valid": not problems,
+                    "problems": problems,
+                })
+            except Exception as e:
+                rows.append({
+                    "path": str(directory), "gutenberg_id": "?", "title": directory.name,
+                    "sha256": "", "bytes": 0, "valid": False, "problems": [str(e)],
+                })
+        return rows
+
+    def validate_submission(path):
+        from .. import submission_rules
+
+        return submission_rules.validate_submission_dir(Path(path))
+
+    def prepare_submission(gutenberg_id, raw_file=None, note=""):
+        from .. import submit
+
+        return submit.prepare_submission(
+            gutenberg_id,
+            raw_file=Path(raw_file) if raw_file else None,
+            note=note or "",
+        )
+
+    def open_submission_pr(path):
+        from .. import submit
+
+        plan = submit.open_pr(Path(path), confirm=True)
+        return plan.existing_pr_url or f"branch {plan.branch} pushed; PR created"
+
+    def repo_status():
+        from .. import gitpub
+
+        return gitpub.repo_status(config.DATA_REPO_DIR)
+
+    def list_library(query=""):
+        books = library.search_books(query) if query else library.list_books()
+        return [
+            {
+                "path": str(book.path),
+                "group": book.group,
+                "name": book.path.name,
+                "title": book.title,
+                "author": book.author,
+            }
+            for book in books
+        ]
+
+    def delete_books(paths):
+        count = 0
+        for path in paths:
+            library.delete_book(Path(path))
+            count += 1
+        if count:
+            library.rebuild_index()
+        return count
+
+    def rename_group(old, new):
+        return str(library.rename_group(old, new))
+
+    def renumber_group(group):
+        return len(library.renumber_group(group))
+
+    def health_check():
+        from .. import health
+
+        return [
+            f"{'[ok]' if c.ok else '[FAIL]' if c.required else '[warn]'} {c.name}: {c.detail}"
+            for c in health.run_checks()
+        ]
+
+    def cache_stats():
+        from .. import cache
+
+        raw = cache.get_raw_cache()
+        stats = raw.stats()
+        return f"Raw download cache: {stats['count']} book(s), {stats['bytes'] / 1024 ** 2:.1f} MB"
+
+    services = TuiServices(
         list_pdfs=list_pdfs,
         search_books=search_books,
         enqueue=enqueue,
@@ -63,4 +199,43 @@ def default_services() -> TuiServices:
         retry_failed=retry_failed,
         clear_done=clear_done,
         rebuild_index=rebuild_index,
+        enqueue_many=enqueue_many,
+        remove_queue=remove_queue,
+        list_import_files=list_import_files,
+        list_submissions=list_submissions,
+        validate_submission=validate_submission,
+        prepare_submission=prepare_submission,
+        open_submission_pr=open_submission_pr,
+        repo_status=repo_status,
+        list_library=list_library,
+        delete_books=delete_books,
+        rename_group=rename_group,
+        renumber_group=renumber_group,
+        health_check=health_check,
+        cache_stats=cache_stats,
     )
+
+    if role == "maintainer":
+        def publish_submissions(paths):
+            from .. import submit
+
+            targets = []
+            for path in paths:
+                targets.append(submit.promote_submission(Path(path), verify=True))
+            return targets
+
+        def commit_paths(paths, message, push=False):
+            from .. import gitpub
+
+            return gitpub.commit_paths(config.DATA_REPO_DIR, paths, message, push=push)
+
+        def promote_staging():
+            from .. import gitpub
+
+            return gitpub.promote(config.DATA_REPO_DIR, source="staging", target="main", push=True)
+
+        services.publish_submissions = publish_submissions
+        services.commit_paths = commit_paths
+        services.promote_staging = promote_staging
+
+    return services

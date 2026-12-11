@@ -61,6 +61,23 @@ class CliTests(unittest.TestCase):
 
 
 class QueueRunnerTests(unittest.TestCase):
+    def test_add_many_dedupes_and_saves_once(self):
+        from booklib import queue as queue_module
+
+        with tempfile.TemporaryDirectory() as d:
+            q = queue_module.ImportQueue(Path(d) / "q.json")
+            with patch.object(q, "save", wraps=q.save) as save:
+                added = q.add_many([
+                    ("gutenberg", "1", "G", "B1"),
+                    ("gutenberg", "1", "G", "B1"),
+                    ("pdf", "a.pdf", "G", "B2"),
+                ])
+            self.assertEqual(len(added), 3)
+            self.assertEqual(save.call_count, 1)
+            self.assertEqual(len(q.by_status(queue_module.PENDING)), 2)
+            self.assertEqual(q.remove([added[0]["id"]]), 1)
+            self.assertEqual(q.retry_failed([added[1]["id"]]), 0)
+
     def test_process_item_writes_book_and_marks_saved(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d) / "library"
@@ -81,6 +98,38 @@ class QueueRunnerTests(unittest.TestCase):
             self.assertEqual(path.parent.name, "Emma")
             self.assertEqual(saved, ["158"])
             self.assertEqual(gs.conv.read_book_metadata(path)["gutenberg_id"], "158")
+
+    def test_process_pdf_item(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "library"
+            repo.mkdir()
+            pdf = Path(d) / "My Book.pdf"
+            pdf.write_bytes(b"%PDF-fake")
+            original_repo = gs.conv.DATA_REPO_DIR
+            gs.conv.DATA_REPO_DIR = repo
+            try:
+                with patch("pdfcon.pdf_to_text", return_value="chapter text " * 30), \
+                        patch("booklib.pdfmeta.read_pdf_metadata", return_value={}):
+                    path = queue_runner.process_item({"id": "x", "kind": "pdf", "source": str(pdf), "group": None, "base": None})
+            finally:
+                gs.conv.DATA_REPO_DIR = original_repo
+            self.assertTrue(path.exists())
+            self.assertEqual(gs.conv.read_book_metadata(path)["source"], "pdf")
+
+    def test_process_file_item(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "library"
+            repo.mkdir()
+            source = Path(d) / "notes.md"
+            source.write_text("# Title\n\nbody text\n", encoding="utf-8")
+            original_repo = gs.conv.DATA_REPO_DIR
+            gs.conv.DATA_REPO_DIR = repo
+            try:
+                path = queue_runner.process_item({"id": "x", "kind": "file", "source": str(source), "group": None, "base": None})
+            finally:
+                gs.conv.DATA_REPO_DIR = original_repo
+            self.assertTrue(path.exists())
+            self.assertEqual(gs.conv.read_book_metadata(path)["source"], "file")
 
     def test_run_pending_records_failure(self):
         with tempfile.TemporaryDirectory() as d:
