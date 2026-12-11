@@ -10,7 +10,7 @@ logging.getLogger("asyncio").setLevel(logging.WARNING)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from textual.widgets import Button, DataTable, Input, Select, Static, TabbedContent  # noqa: E402
+from textual.widgets import Button, DataTable, Input, ProgressBar, Select, Static, TabbedContent  # noqa: E402
 
 from booklib.tui.app import BookApp  # noqa: E402
 from booklib.tui.services import TuiServices  # noqa: E402
@@ -77,9 +77,12 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append(("prepare", str(gid)))
         return Path(f"/tmp/bundle-{gid}")
 
-    def _run_queue(self, ids=None, progress=None):
+    def _run_queue(self, ids=None, progress=None, event=None, cancel_event=None):
         self.calls.append(("run", list(ids) if ids else None))
         result = ({"id": "q1", "kind": "gutenberg", "source": "158"}, Path("Emma V1P.txt"), None)
+        if event:
+            event({"id": "q1", "kind": "gutenberg", "source": "158", "stage": "cleaning", "current": 1, "total": 1, "message": "Cleaning text"})
+            event({"id": "q1", "kind": "gutenberg", "source": "158", "stage": "done", "current": 1, "total": 1, "message": "Emma V1P.txt"})
         if progress:
             progress(result)
         return [result]
@@ -185,6 +188,45 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIn(("run", ["q1"]), self.calls)
             self.assertIn("Local only", str(app.query_one("#queue-status", Static).render()))
+            self.assertIn("done", str(app.query_one("#queue-current", Static).render()))
+            self.assertIn("cleaning", "\\n".join(str(line) for line in app.query_one("#queue-log").lines))
+            self.assertEqual(app.query_one("#queue-progress", ProgressBar).progress, 1)
+
+    async def test_toggle_preserves_cursor_position(self):
+        app = BookApp(services=self.services, role="maintainer")
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-add"
+            await pilot.pause()
+            table = app.query_one("#source-table", DataTable)
+            table.focus()
+            await pilot.press("down")
+            await pilot.pause()
+            before = table.cursor_row
+            await pilot.press("space")
+            await pilot.pause()
+            self.assertEqual(table.cursor_row, before)
+            self.assertEqual(len(app._selection), 1)
+
+    async def test_control_hints_are_visible(self):
+        app = BookApp(services=self.services)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            text = " ".join(str(w.render()) for w in app.query(".controls"))
+            self.assertIn("Space", text)
+            self.assertIn("select all", text.lower())
+
+    async def test_publish_plan_shows_selected_bundle(self):
+        app = BookApp(services=self.services, role="maintainer")
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app._submission_selection.add("/tmp/bundle-158")
+            app._update_publish_plan()
+            await pilot.pause()
+            plan = str(app.query_one("#publish-plan", Static).render())
+            self.assertIn("158", plan)
+            self.assertIn("Publish", plan)
+            self.assertIn("index.json", plan)
 
     async def test_contributor_cannot_publish(self):
         app = BookApp(services=self.services)

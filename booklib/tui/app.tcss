@@ -18,6 +18,7 @@ Screen {
 
 #repo-summary {
     width: 1fr;
+    height: 1;
     padding-left: 2;
     color: $text-muted;
 }
@@ -42,12 +43,12 @@ DataTable {
 }
 
 .main-column {
-    width: 3fr;
+    width: 1fr;
     height: 1fr;
 }
 
 .inspector-column {
-    width: 1fr;
+    width: 38;
     height: 1fr;
     border: round $accent;
     padding: 0 1;
@@ -56,11 +57,12 @@ DataTable {
 
 .inspector-title {
     text-style: bold;
-    padding-bottom: 1;
+    height: 1;
 }
 
 #inspector {
-    height: auto;
+    height: 12;
+    overflow-y: auto;
     padding-bottom: 1;
 }
 
@@ -78,7 +80,7 @@ DataTable {
 }
 
 .buttons {
-    height: auto;
+    height: 3;
     padding: 1 0;
 }
 
@@ -97,12 +99,23 @@ Input {
 
 Button {
     margin: 0 1 0 0;
+    min-width: 18;
+}
+
+#add-selected {
+    min-width: 34;
 }
 
 .explain {
     height: auto;
     padding: 0 0 1 0;
     color: $text-muted;
+}
+
+.controls {
+    height: 1;
+    color: $text-muted;
+    padding-bottom: 1;
 }
 
 #dashboard {
@@ -113,8 +126,8 @@ Button {
 }
 
 #source-status, #queue-status, #submission-status, #library-status {
-    height: auto;
-    padding: 1 0;
+    height: 1;
+    padding: 1 0 0 0;
     color: $text-muted;
 }
 
@@ -123,9 +136,31 @@ Button {
     color: $text-muted;
 }
 
+.queue-progress-row {
+    height: 3;
+    padding-top: 1;
+}
+
+#queue-progress {
+    width: 1fr;
+}
+
+#queue-current {
+    width: 46;
+    height: 1;
+}
+
 Log {
-    height: 12;
+    height: 10;
     border: round $surface;
+    margin-top: 1;
+}
+
+#publish-plan {
+    height: 10;
+    overflow-y: auto;
+    border: round $accent;
+    padding: 0 1;
     margin-top: 1;
 }
 
@@ -140,4 +175,23 @@ Log {
 
 #help-dialog Static {
     padding-bottom: 1;
+}
+
+Screen.-narrow .main-split {
+    layout: vertical;
+}
+
+Screen.-narrow .main-column {
+    width: 1fr;
+    height: 1fr;
+}
+
+Screen.-narrow .inspector-column {
+    width: 1fr;
+    height: 10;
+    margin: 1 0 0 0;
+}
+
+Screen.-narrow #inspector {
+    height: 4;
 }

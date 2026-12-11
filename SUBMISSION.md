@@ -35,9 +35,9 @@ Screen meanings:
 |---|---|---|
 | **Home** | Shows role, branch, dirty files, queue/submission/library counts and the next recommended step | — |
 | **Add books** | Multi-select PDFs, Gutenberg results or EPUB/MD/TXT files (`Space` toggles, select-all button); inspector shows suggested group/base | Does not download/process yet |
-| **Processing** | “Process selected locally” downloads/extracts, cleans and writes local `.txt` files | Does not rebuild index, commit, push, open a PR, or publish |
+| **Processing** | “Process selected locally” downloads/extracts, cleans and writes local `.txt` files; progress bar + per-item stage (download/extract/clean/write), elapsed/heartbeat, and “Stop after current” show whether it is still working | Does not rebuild index, commit, push, open a PR, or publish |
 | **Submissions** (contributor) | Prepare/validate a raw bundle and open its PR | Does not clean or publish |
-| **Submissions** (maintainer) | Publish selected submissions (verify + clean), rebuild index, commit staging, promote to `main` | Each step is separate and confirmed |
+| **Submissions** (maintainer) | Publish selected submissions (verify + clean), rebuild index, commit staging, promote to `main`; the publish-plan panel lists the selected bundle, problems and pending commit paths | Each step is separate and confirmed |
 | **Library** | Search books; maintainer rename/renumber/delete (with backup + confirmation) | Delete/rename are not contributor actions |
 
 Suggested maintainer sequence for a submission:

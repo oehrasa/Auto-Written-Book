@@ -131,6 +131,32 @@ class QueueRunnerTests(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertEqual(gs.conv.read_book_metadata(path)["source"], "file")
 
+    def test_run_pending_stops_after_current_item_when_cancelled(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as d:
+            original = config.STATE_DIR
+            config.STATE_DIR = Path(d)
+            try:
+                q = queue.ImportQueue()
+                first = q.add("gutenberg", "1")
+                second = q.add("gutenberg", "2")
+                cancel = threading.Event()
+
+                def fake_process(item, *args):
+                    cancel.set()
+                    return Path("done.txt")
+
+                with patch.object(queue_runner, "process_item", side_effect=fake_process):
+                    results = queue_runner.run_pending(cancel_event=cancel)
+                reloaded = queue.ImportQueue()
+            finally:
+                config.STATE_DIR = original
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(reloaded.get(first["id"])["status"], queue.DONE)
+            self.assertEqual(reloaded.get(second["id"])["status"], queue.PENDING)
+
     def test_run_pending_records_failure(self):
         with tempfile.TemporaryDirectory() as d:
             original = config.STATE_DIR

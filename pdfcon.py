@@ -229,7 +229,7 @@ def _ocr_page_from_path(pdf_path, page_index):
     finally:
         doc.close()
 
-def _pdf_to_text_plumber(pdf_path):
+def _pdf_to_text_plumber(pdf_path, progress_callback=None):
     """PDF extraction using pdfplumber (layout-aware, slower)."""
     text = ""
 
@@ -287,6 +287,8 @@ def _pdf_to_text_plumber(pdf_path):
                             print(f"  [dim dark_magenta]Page[/dim dark_magenta] [underline #d5679d]{page_num}[/underline #d5679d]: [yellow]No text extracted[/yellow]")
 
                     progress.update(task, advance=1)
+                    if progress_callback:
+                        progress_callback(page_num, total_pages)
 
     except Exception as e:
         console.log(f"[dim yellow]Error extracting[/dim yellow] {pdf_path}: {e}")
@@ -306,8 +308,12 @@ def _pdf_to_text_plumber(pdf_path):
                 reader = PdfReader(f)
                 if reader.is_encrypted and not PDF_PASSWORD:
                     reader.decrypt("")
-                for page in reader.pages:
+                if progress_callback:
+                    progress_callback(0, len(reader.pages))
+                for page_number, page in enumerate(reader.pages, start=1):
                     page_text = _finalize_page_text(page.extract_text())
+                    if progress_callback:
+                        progress_callback(page_number, len(reader.pages))
                     if page_text:
                         text += page_text + "\n\n"
             console.log(f"[#FFD93D]Used pypdf fallback for[/#FFD93D] [olive]{pdf_path.name}[/olive]")
@@ -317,7 +323,7 @@ def _pdf_to_text_plumber(pdf_path):
 
     return text
 
-def pdf_to_text_pdfium(pdf_path):
+def pdf_to_text_pdfium(pdf_path, progress_callback=None):
     """Fast extraction via pypdfium2 (PDFCON_EXTRACTOR=pdfium).
 
     Noticeably quicker on large books, but does less layout repair than the
@@ -365,16 +371,22 @@ def pdf_to_text_pdfium(pdf_path):
                 finally:
                     page.close()
                 progress.update(task, advance=1)
+                if progress_callback:
+                    progress_callback(page_num + 1, total_pages)
     finally:
         doc.close()
 
     return text
 
-def pdf_to_text(pdf_path):
-    """Universal PDF text extraction that works with all formats."""
+def pdf_to_text(pdf_path, progress_callback=None):
+    """Universal PDF text extraction that works with all formats.
+
+    ``progress_callback(current_page, total_pages)`` is optional and is used
+    by the TUI/queue to show real progress instead of a Rich bar.
+    """
     if EXTRACTOR == "pdfium":
-        return pdf_to_text_pdfium(pdf_path)
-    return _pdf_to_text_plumber(pdf_path)
+        return pdf_to_text_pdfium(pdf_path, progress_callback=progress_callback)
+    return _pdf_to_text_plumber(pdf_path, progress_callback=progress_callback)
 def convert_folder(input_dir, base_name=None):  # Make base_name optional
     pdf_files = sorted(
         f for f in input_dir.iterdir()

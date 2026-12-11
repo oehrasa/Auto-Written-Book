@@ -11,8 +11,10 @@ publish/commit/promote/delete and the operator's real git/GitHub permissions.
 """
 import inspect
 from pathlib import Path
+import threading
+import time
 
-from textual import events, work
+from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
@@ -23,6 +25,7 @@ from textual.widgets import (
     Header,
     Input,
     Log,
+    ProgressBar,
     Select,
     Static,
     TabbedContent,
@@ -88,10 +91,14 @@ def _call_adapt(func, *args, **kwargs):
 class BookApp(App):
     CSS_PATH = "app.tcss"
     TITLE = "Auto-Written-Book"
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("ctrl+r", "run_queue", "Process selected"),
         ("question_mark", "help", "Help"),
+        ("space", "toggle_selection", "Toggle selection"),
+        ("a", "select_all", "Select all"),
+        ("x", "clear_selection", "Clear selection"),
     ]
 
     def __init__(self, services: TuiServices | None = None, role: str = ROLE_CONTRIBUTOR):
@@ -119,6 +126,12 @@ class BookApp(App):
         self._repo_status: dict = {}
         self._pending_commit_paths: list[str] = []
         self._status_overrides: dict[str, str] = {}
+        self._queue_started_at: float | None = None
+        self._queue_last_event_at: float | None = None
+        self._queue_total: int = 0
+        self._queue_completed: set[str] = set()
+        self._queue_last_stage: str = ""
+        self._queue_cancel_event = None
         self._setting_role = False
         self._refresh_token = 0
 
@@ -173,6 +186,10 @@ class BookApp(App):
                             yield Button("Clear selection", id="clear-selection")
                             yield Button("Add selected to queue", id="add-selected", variant="primary")
                         yield Static("", id="source-status")
+                        yield Static(
+                            "Controls: Space toggle • A select all • X clear • Enter toggle • Tab move focus • ? help",
+                            classes="controls",
+                        )
                     with Vertical(classes="inspector-column"):
                         yield Static("Inspector", classes="inspector-title")
                         yield Static("Select a row to see details.", id="inspector")
@@ -196,6 +213,14 @@ class BookApp(App):
                     yield Button("Remove selected", id="remove-selected")
                     yield Button("Clear completed", id="clear-done")
                 yield Static("", id="queue-status")
+                with Horizontal(classes="queue-progress-row"):
+                    yield ProgressBar(id="queue-progress", total=1, show_eta=False)
+                    yield Static("Not processing", id="queue-current")
+                    yield Button("Stop after current", id="cancel-queue")
+                yield Static(
+                    "Controls: Space select jobs • A select all • X clear • Ctrl+R process selected",
+                    classes="controls",
+                )
                 yield Log(id="queue-log")
 
             with TabPane("Submissions", id="tab-submissions"):
@@ -216,6 +241,7 @@ class BookApp(App):
                     yield Button("Commit staging", id="commit-staging")
                     yield Button("Promote staging → main", id="promote-main", variant="error")
                 yield Static("", id="submission-status")
+                yield Static("Publish plan will appear here after selecting a bundle.", id="publish-plan")
                 yield Log(id="submission-log")
 
             with TabPane("Library", id="tab-library"):
@@ -230,6 +256,10 @@ class BookApp(App):
                     yield Button("Renumber selected group", id="renumber-group")
                     yield Button("Delete selected books", id="delete-books", variant="error")
                 yield Static("", id="library-status")
+                yield Static(
+                    "Controls: Space select • A select all • X clear",
+                    classes="controls",
+                )
         yield Footer()
 
     def on_mount(self) -> None:
@@ -238,6 +268,7 @@ class BookApp(App):
         self.query_one("#submission-table", DataTable).add_columns("", "Gutenberg", "Bundle folder", "SHA-256", "Valid", "Problems")
         self.query_one("#library-table", DataTable).add_columns("", "Group", "File", "Title", "Author")
         self._apply_role_visibility()
+        self.set_interval(0.5, self._tick_queue_clock)
         self.refresh_all()
 
     # --- role handling ------------------------------------------------------
@@ -323,6 +354,8 @@ class BookApp(App):
         self._submission_rows = list(snapshot.get("submissions") or [])
         self._library_rows = list(snapshot.get("library") or [])
         self._repo_status = snapshot.get("repo") or {}
+        if not self._pending_commit_paths:
+            self._pending_commit_paths = self._derive_pending_commit_paths()
 
         self._rebuild_source_rows()
         self._populate_queue_table()
@@ -371,6 +404,40 @@ class BookApp(App):
             if item.get("status") in ("pending", "running")
         }
 
+    def _sync_table(self, table: DataTable, entries: list[tuple[str, tuple]]) -> None:
+        """Sync rows by stable key without resetting cursor/scroll unnecessarily.
+
+        Same keys/order: update only changed cells. Different keys/order:
+        rebuild rows (keeping columns) and restore the cursor by key.
+        """
+        if len(table.ordered_columns) == 0:
+            return
+        old_keys = [str(row.key.value) for row in table.ordered_rows]
+        new_keys = [key for key, _ in entries]
+        cursor_key = old_keys[table.cursor_row] if old_keys and table.cursor_row < len(old_keys) else None
+        cursor_column = table.cursor_column
+
+        if old_keys == new_keys:
+            columns = table.ordered_columns
+            for key, cells in entries:
+                try:
+                    current = table.get_row(key)
+                except Exception:
+                    continue
+                for index, (column, value) in enumerate(zip(columns, cells)):
+                    if index >= len(current) or str(current[index]) != str(value):
+                        table.update_cell(key, column.key, value, update_width=False)
+            return
+
+        table.clear(columns=False)
+        for key, cells in entries:
+            table.add_row(*cells, key=key)
+        if cursor_key in new_keys:
+            table.move_cursor(row=new_keys.index(cursor_key), column=cursor_column, animate=False, scroll=True)
+        elif entries:
+            row = min(table.cursor_row, len(entries) - 1)
+            table.move_cursor(row=row, column=cursor_column, animate=False, scroll=False)
+
     def _rebuild_source_rows(self, keep_selection: bool = True) -> None:
         if not keep_selection:
             self._selection.clear()
@@ -411,14 +478,16 @@ class BookApp(App):
         self._selection &= valid_keys
 
         table = self.query_one("#source-table", DataTable)
-        table.clear(columns=True)
-        table.add_columns("", "Title / file", "Author / group", "Suggested base", "Status")
-        for row in rows:
-            table.add_row(
-                "[x]" if row["key"] in self._selection else "[ ]",
-                row["title"], row["author"], row["base"], row["status"],
-                key=row["key"],
+        self._sync_table(table, [
+            (
+                row["key"],
+                (
+                    "[x]" if row["key"] in self._selection else "[ ]",
+                    row["title"], row["author"], row["base"], row["status"],
+                ),
             )
+            for row in rows
+        ])
         self._update_action_labels()
 
     def _update_action_labels(self) -> None:
@@ -443,24 +512,25 @@ class BookApp(App):
             row = self._current_source_row()
             if row:
                 self._toggle_key(self._selection, row["key"])
-                self._refresh_table_checks("#source-table", self._selection)
+                self._update_check_cell("#source-table", row["key"], self._selection)
                 self._update_action_labels()
                 self._update_inspector()
         elif table_id == "queue-table":
             item = self._current_queue_item()
             if item:
                 self._toggle_key(self._queue_selection, str(item["id"]))
-                self._refresh_table_checks("#queue-table", self._queue_selection)
+                self._update_check_cell("#queue-table", str(item["id"]), self._queue_selection)
         elif table_id == "submission-table":
             row = self._current_submission_row()
             if row:
                 self._toggle_key(self._submission_selection, str(row["path"]))
-                self._refresh_table_checks("#submission-table", self._submission_selection)
+                self._update_check_cell("#submission-table", str(row["path"]), self._submission_selection)
+                self._update_publish_plan()
         elif table_id == "library-table":
             row = self._current_library_row()
             if row:
                 self._toggle_key(self._library_selection, str(row["path"]))
-                self._refresh_table_checks("#library-table", self._library_selection)
+                self._update_check_cell("#library-table", str(row["path"]), self._library_selection)
 
     @staticmethod
     def _toggle_key(keys: set[str], key: str) -> None:
@@ -469,14 +539,22 @@ class BookApp(App):
         else:
             keys.add(key)
 
+    def _update_check_cell(self, table_id: str, key: str, selected: set[str]) -> None:
+        table = self.query_one(table_id, DataTable)
+        if not table.ordered_columns:
+            return
+        column_key = table.ordered_columns[0].key
+        value = "[x]" if key in selected else "[ ]"
+        try:
+            if table.row_count and str(table.get_row(key)[0]) != value:
+                table.update_cell(key, column_key, value, update_width=False)
+        except Exception:
+            pass
+
     def _refresh_table_checks(self, table_id: str, selected: set[str]) -> None:
         table = self.query_one(table_id, DataTable)
-        for row_key in list(table.rows):
-            key = str(row_key.value)
-            try:
-                table.update_cell(row_key, 0, "[x]" if key in selected else "[ ]")
-            except Exception:
-                pass
+        for row in list(table.ordered_rows):
+            self._update_check_cell(table_id, str(row.key.value), selected)
 
     def _select_all_current(self) -> None:
         table_id = self.focused.id if self.focused else ""
@@ -511,18 +589,21 @@ class BookApp(App):
             if table_id == "source-table":
                 self._update_action_labels()
 
-    def on_key(self, event: events.Key) -> None:
+    def action_toggle_selection(self) -> None:
         focused = self.focused
-        if focused is None or not isinstance(focused, DataTable):
-            return
-        if event.key == "space":
+        if isinstance(focused, DataTable):
             self._toggle_current(focused.id or "")
-            event.prevent_default()
-            event.stop()
-        elif event.key == "a":
-            self._select_all_current()
-        elif event.key == "x":
-            self._clear_current_selection()
+
+    def action_select_all(self) -> None:
+        self._select_all_current()
+
+    def action_clear_selection(self) -> None:
+        self._clear_current_selection()
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        tables = list(event.pane.query(DataTable))
+        if tables:
+            tables[0].focus()
 
     def _update_inspector(self) -> None:
         row = self._current_source_row()
@@ -545,19 +626,21 @@ class BookApp(App):
     # --- queue table -----------------------------------------------------------
     def _populate_queue_table(self) -> None:
         table = self.query_one("#queue-table", DataTable)
-        table.clear(columns=True)
-        table.add_columns("", "Status", "Kind / source", "Group / base", "Attempts", "Error")
         self._queue_selection &= {str(i["id"]) for i in self._queue_items}
-        for item in self._queue_items:
-            table.add_row(
-                "[x]" if str(item["id"]) in self._queue_selection else "[ ]",
-                item.get("status", "?"),
-                f"{item.get('kind', '?')}:{item.get('source', '?')}",
-                f"{item.get('group') or ''} / {item.get('base') or ''}".strip(" /"),
-                str(item.get("attempts", 0)),
-                str(item.get("error") or "")[:60],
-                key=str(item["id"]),
+        self._sync_table(table, [
+            (
+                str(item["id"]),
+                (
+                    "[x]" if str(item["id"]) in self._queue_selection else "[ ]",
+                    item.get("status", "?"),
+                    f"{item.get('kind', '?')}:{item.get('source', '?')}",
+                    f"{item.get('group') or ''} / {item.get('base') or ''}".strip(" /"),
+                    str(item.get("attempts", 0)),
+                    str(item.get("error") or "")[:60],
+                ),
             )
+            for item in self._queue_items
+        ])
         self._set_status("#queue-status", f"{len(self._queue_items)} item(s) • {len(self._queue_selection)} selected")
 
     def _current_queue_item(self) -> dict | None:
@@ -570,24 +653,26 @@ class BookApp(App):
     # --- submissions table ------------------------------------------------------
     def _populate_submission_table(self) -> None:
         table = self.query_one("#submission-table", DataTable)
-        table.clear(columns=True)
-        table.add_columns("", "Gutenberg", "Bundle folder", "SHA-256", "Valid", "Problems")
         self._submission_selection &= {str(r["path"]) for r in self._submission_rows}
-        for row in self._submission_rows:
-            problems = row.get("problems") or []
-            table.add_row(
-                "[x]" if str(row["path"]) in self._submission_selection else "[ ]",
-                str(row.get("gutenberg_id", "?")),
-                Path(str(row.get("path", ""))).name,
-                str(row.get("sha256", "")),
-                "yes" if row.get("valid") else "NO",
-                "; ".join(problems)[:80],
-                key=str(row["path"]),
+        self._sync_table(table, [
+            (
+                str(row["path"]),
+                (
+                    "[x]" if str(row["path"]) in self._submission_selection else "[ ]",
+                    str(row.get("gutenberg_id", "?")),
+                    Path(str(row.get("path", ""))).name,
+                    str(row.get("sha256", "")),
+                    "yes" if row.get("valid") else "NO",
+                    "; ".join(row.get("problems") or [])[:80],
+                ),
             )
+            for row in self._submission_rows
+        ])
         self._set_status(
             "#submission-status",
             f"{len(self._submission_rows)} bundle(s) • {len(self._submission_selection)} selected",
         )
+        self._update_publish_plan()
 
     def _current_submission_row(self) -> dict | None:
         table = self.query_one("#submission-table", DataTable)
@@ -596,21 +681,71 @@ class BookApp(App):
         row = min(table.cursor_row, table.row_count - 1)
         return self._submission_rows[row] if row < len(self._submission_rows) else None
 
+    def _derive_pending_commit_paths(self) -> list[str]:
+        """Candidate publish paths from git status (index + books + submissions)."""
+        paths: list[str] = []
+        for entry in self._repo_status.get("changed") or []:
+            raw = str(entry)
+            path = raw[3:].strip() if len(raw) > 3 and raw[2] == " " else raw.strip()
+            if not path:
+                continue
+            if path == "index.json" or path.startswith("submissions/"):
+                paths.append(path)
+            elif path.endswith((".txt", ".meta.json")) and "/" in path:
+                top = path.split("/", 1)[0]
+                if top not in {".github", "tools"}:
+                    paths.append(path)
+        return paths
+
+    def _update_publish_plan(self) -> None:
+        plan_widget = self.query_one("#publish-plan", Static)
+        selected = [r for r in self._submission_rows if str(r["path"]) in self._submission_selection]
+        current = selected or ([self._current_submission_row()] if self._current_submission_row() else [])
+        lines: list[str] = []
+        if current:
+            lines.append("Selected bundle(s):")
+            for row in current:
+                title = row.get("title") or f"Gutenberg #{row.get('gutenberg_id', '?')}"
+                lines.append(
+                    f"  #{row.get('gutenberg_id', '?')} {title} — valid={row.get('valid')} "
+                    f"sha={str(row.get('sha256', ''))[:12]} folder={Path(str(row.get('path', ''))).name}"
+                )
+                for problem in (row.get("problems") or [])[:3]:
+                    lines.append(f"    ! {problem}")
+        else:
+            lines.append("No bundle selected — select one above to preview its publish plan.")
+
+        if self.role == ROLE_CONTRIBUTOR:
+            lines.append("Contributor next step: validate, then Open pull request (raw text only).")
+        else:
+            lines.append("Maintainer steps: Publish (verify+clean) → Rebuild index.json → Commit staging → Promote main.")
+            if self._pending_commit_paths:
+                lines.append(f"Pending commit paths ({len(self._pending_commit_paths)}):")
+                for path in self._pending_commit_paths[:12]:
+                    lines.append(f"  {path}")
+                if len(self._pending_commit_paths) > 12:
+                    lines.append(f"  … and {len(self._pending_commit_paths) - 12} more")
+            else:
+                lines.append("Pending commit paths: none detected in git status.")
+        plan_widget.update("\n".join(lines))
+
     # --- library table ----------------------------------------------------------
     def _populate_library_table(self) -> None:
         table = self.query_one("#library-table", DataTable)
-        table.clear(columns=True)
-        table.add_columns("", "Group", "File", "Title", "Author")
         self._library_selection &= {str(r["path"]) for r in self._library_rows}
-        for row in self._library_rows:
-            table.add_row(
-                "[x]" if str(row["path"]) in self._library_selection else "[ ]",
-                row.get("group", ""),
-                row.get("name", ""),
-                " ".join(str(row.get("title", "")).split()),
-                " ".join(str(row.get("author", "")).split()),
-                key=str(row["path"]),
+        self._sync_table(table, [
+            (
+                str(row["path"]),
+                (
+                    "[x]" if str(row["path"]) in self._library_selection else "[ ]",
+                    row.get("group", ""),
+                    row.get("name", ""),
+                    " ".join(str(row.get("title", "")).split()),
+                    " ".join(str(row.get("author", "")).split()),
+                ),
             )
+            for row in self._library_rows
+        ])
         self._set_status("#library-status", f"{len(self._library_rows)} book(s) • {len(self._library_selection)} selected")
 
     def _current_library_row(self) -> dict | None:
@@ -700,6 +835,8 @@ class BookApp(App):
             self.add_selected()
         elif button == "run-queue":
             self.start_queue_worker()
+        elif button == "cancel-queue":
+            self.cancel_queue()
         elif button == "retry-selected":
             self.retry_selected()
         elif button == "remove-selected":
@@ -869,27 +1006,102 @@ class BookApp(App):
     # --- queue processing ---------------------------------------------------------
     def start_queue_worker(self) -> None:
         ids = sorted(self._queue_selection) or None
+        if ids:
+            total = len(ids)
+        else:
+            total = sum(1 for i in self._queue_items if i.get("status") == "pending")
+        self._queue_total = max(1, total)
+        self._queue_completed = set()
+        self._queue_last_stage = ""
+        self._queue_started_at = time.monotonic()
+        self._queue_last_event_at = self._queue_started_at
+        self._queue_cancel_event = threading.Event()
+        progress = self.query_one("#queue-progress", ProgressBar)
+        progress.total = self._queue_total
+        progress.progress = 0
         self._set_status("#queue-status", "Processing selected locally (no commit/push/publish)…")
+        self.query_one("#queue-current", Static).update("Starting…")
         self.query_one("#queue-log", Log).write_line("Processing started…")
-        self.queue_worker(ids)
+        self.queue_worker(ids, self._queue_cancel_event)
 
     def action_run_queue(self) -> None:
         self.start_queue_worker()
 
+    def _tick_queue_clock(self) -> None:
+        if self._queue_started_at is None:
+            return
+        elapsed = time.monotonic() - self._queue_started_at
+        ago = time.monotonic() - (self._queue_last_event_at or self._queue_started_at)
+        current = self.query_one("#queue-current", Static)
+        base = str(current.render())
+        if "•" in base:
+            base = base.split(" • ")[0]
+        current.update(f"{base} • {elapsed:.0f}s elapsed • last update {ago:.0f}s ago")
+
     @work(thread=True, exclusive=True, group="queue")
-    def queue_worker(self, ids: list[str] | None) -> None:
+    def queue_worker(self, ids: list[str] | None, cancel_event=None) -> None:
+        last_forward = {"at": 0.0, "stage": "", "pct": -1}
+
         def progress(result):
             self.call_from_thread(self._queue_progress, result)
 
+        def on_event(event):
+            stage = str(event.get("stage", ""))
+            current, total = event.get("current"), event.get("total")
+            pct = int(100 * current / total) if isinstance(current, (int, float)) and total else -1
+            now = time.monotonic()
+            if stage == last_forward["stage"] and pct == last_forward["pct"] and now - last_forward["at"] < 0.25:
+                return
+            last_forward.update({"at": now, "stage": stage, "pct": pct})
+            self.call_from_thread(self._queue_event, event)
+
         try:
-            results = _call_adapt(self.services.run_queue, ids=ids, progress=progress)
+            results = _call_adapt(
+                self.services.run_queue, ids=ids, progress=progress, event=on_event, cancel_event=cancel_event,
+            )
             error = None
         except Exception as e:
             results, error = [], str(e)
         self.call_from_thread(self._after_queue, list(results or []), error)
 
+    def _queue_event(self, event: dict) -> None:
+        self._queue_last_event_at = time.monotonic()
+        stage = str(event.get("stage", "working"))
+        item_id = str(event.get("id") or "")
+        current_value, total_value = event.get("current"), event.get("total")
+        amount = ""
+        if isinstance(current_value, (int, float)):
+            amount = f" ({int(current_value)}/{total_value or '?'})"
+        elapsed = (time.monotonic() - self._queue_started_at) if self._queue_started_at else 0
+        self.query_one("#queue-current", Static).update(
+            f"{event.get('kind', '')}:{event.get('source', '')} — {stage}{amount} • {elapsed:.0f}s"
+        )
+        if stage != self._queue_last_stage:
+            self._queue_last_stage = stage
+            self.query_one("#queue-log", Log).write_line(
+                f"{stage}: {event.get('message') or event.get('source')}"
+            )
+        # Live-update this row's status cell (column 1) without rebuilding the table.
+        table = self.query_one("#queue-table", DataTable)
+        if item_id and table.ordered_columns:
+            try:
+                table.update_cell(item_id, table.ordered_columns[1].key, stage, update_width=False)
+            except Exception:
+                pass
+        if stage in ("done", "failed") and item_id:
+            self._queue_completed.add(item_id)
+            self.query_one("#queue-progress", ProgressBar).update(
+                total=self._queue_total, progress=min(len(self._queue_completed), self._queue_total),
+            )
+
     def _queue_progress(self, result) -> None:
         item, path, error = result
+        item_id = str(item.get("id") or "")
+        if item_id:
+            self._queue_completed.add(item_id)
+            self.query_one("#queue-progress", ProgressBar).update(
+                total=self._queue_total, progress=min(len(self._queue_completed), self._queue_total),
+            )
         log = self.query_one("#queue-log", Log)
         if error:
             log.write_line(f"FAILED {item.get('kind')}:{item.get('source')} — {error}")
@@ -898,17 +1110,28 @@ class BookApp(App):
         self._set_status("#queue-status", f"Last: {item.get('id')} {'failed' if error else 'done'}")
 
     def _after_queue(self, results: list, error: str | None) -> None:
+        self._queue_started_at = None
+        self._queue_cancel_event = None
         if error:
             self._set_status("#queue-status", f"Processing failed: {error}")
             self.query_one("#queue-log", Log).write_line(f"FAILED: {error}")
         else:
             failures = sum(1 for _, _, err in results if err)
+            stopped = " (stopped after current item)" if len(results) < self._queue_total else ""
             self._set_status(
                 "#queue-status",
-                f"Processed {len(results)} item(s), {failures} failed. Local only — not indexed/committed.",
+                f"Processed {len(results)} item(s), {failures} failed{stopped}. Local only — not indexed/committed.",
             )
         self._status_overrides["#queue-status"] = self.query_one("#queue-status", Static).render().__str__()
         self.refresh_all()
+
+    def cancel_queue(self) -> None:
+        if self._queue_cancel_event is not None:
+            self._queue_cancel_event.set()
+            self._set_status("#queue-status", "Stop requested — finishes the current item, then stops.")
+            self.query_one("#queue-log", Log).write_line("Stop requested after current item…")
+        else:
+            self._set_status("#queue-status", "Nothing is processing.")
 
     def retry_selected(self) -> None:
         ids = sorted(self._queue_selection) or None

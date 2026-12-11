@@ -118,13 +118,14 @@ def mark_saved(gutenberg_id: str):
         f.write(f"{gutenberg_id}\n")
 
 
-def _get(url: str, timeout: int, show_progress: bool = False, description: str | None = None) -> bytes:
+def _get(url: str, timeout: int, show_progress: bool = False, description: str | None = None, progress_callback=None) -> bytes:
     scheme = urllib.parse.urlparse(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"refusing to fetch non-http(s) URL: {url}")
     request = urllib.request.Request(url, headers=REQUEST_HEADERS)
     with urllib.request.urlopen(request, timeout=timeout) as resp:  # nosec B310 - scheme restricted to http/https above
-        if not (show_progress and console.is_terminal):
+        want_bar = show_progress and console.is_terminal
+        if not want_bar and progress_callback is None:
             return resp.read()
 
         total_header = resp.headers.get("Content-Length")
@@ -139,14 +140,19 @@ def _get(url: str, timeout: int, show_progress: bool = False, description: str |
             TimeRemainingColumn(),
             console=console,
             transient=True,
+            disable=not want_bar,
         ) as progress:
             task = progress.add_task(label, total=total)
+            downloaded = 0
             while True:
                 chunk = resp.read(64 * 1024)
                 if not chunk:
                     break
                 chunks.append(chunk)
+                downloaded += len(chunk)
                 progress.update(task, advance=len(chunk))
+                if progress_callback:
+                    progress_callback(downloaded, total)
         return b"".join(chunks)
 
 
@@ -159,11 +165,11 @@ def _is_transient_error(e: Exception) -> bool:
 
 
 def _get_with_retries(url: str, timeout: int, retries: int = 3, backoff: float = 2.0,
-                      show_progress: bool = False, description: str | None = None) -> bytes:
+                      show_progress: bool = False, description: str | None = None, progress_callback=None) -> bytes:
     last_err = None
     for attempt in range(1, retries + 1):
         try:
-            return _get(url, timeout, show_progress=show_progress, description=description)
+            return _get(url, timeout, show_progress=show_progress, description=description, progress_callback=progress_callback)
         except Exception as e:
             last_err = e
             if attempt >= retries or not _is_transient_error(e):
@@ -409,7 +415,7 @@ def gutenberg_id_from_url(url: str) -> str | None:
     return None
 
 
-def download_text(url: str, use_cache: bool = True, show_progress: bool = True) -> str:
+def download_text(url: str, use_cache: bool = True, show_progress: bool = True, progress_callback=None) -> str:
     mirror_url = to_mirror_url(url)
     gid = gutenberg_id_from_url(url)
     raw_cache = cache.get_raw_cache() if (use_cache and gid) else None
@@ -421,12 +427,12 @@ def download_text(url: str, use_cache: bool = True, show_progress: bool = True) 
 
     description = f"Gutenberg #{gid}" if gid else mirror_url.rsplit("/", 1)[-1]
     try:
-        raw = _get_with_retries(mirror_url, timeout=30, retries=2, show_progress=show_progress, description=description)
+        raw = _get_with_retries(mirror_url, timeout=30, retries=2, show_progress=show_progress, description=description, progress_callback=progress_callback)
     except Exception as e:
         allow_main = os.environ.get("GUTENBERG_ALLOW_MAIN_SITE", "").strip().lower() in ("1", "true", "yes")
         if mirror_url != url and allow_main:
             console.log(f"[dim yellow]Mirror fetch failed ({e}), falling back to gutenberg.org directly (GUTENBERG_ALLOW_MAIN_SITE is set).[/dim yellow]")
-            raw = _get_with_retries(url, timeout=30, retries=2, show_progress=show_progress, description=description)
+            raw = _get_with_retries(url, timeout=30, retries=2, show_progress=show_progress, description=description, progress_callback=progress_callback)
         elif mirror_url != url:
             raise RuntimeError(
                 f"Mirror fetch failed ({e}). Refusing to hit gutenberg.org directly "
@@ -442,11 +448,11 @@ def download_text(url: str, use_cache: bool = True, show_progress: bool = True) 
     return text
 
 
-def download_text_trying_candidates(urls: list[str], use_cache: bool = True, show_progress: bool = True) -> str:
+def download_text_trying_candidates(urls: list[str], use_cache: bool = True, show_progress: bool = True, progress_callback=None) -> str:
     last_err = None
     for url in urls:
         try:
-            return download_text(url, use_cache=use_cache, show_progress=show_progress)
+            return download_text(url, use_cache=use_cache, show_progress=show_progress, progress_callback=progress_callback)
         except Exception as e:
             last_err = e
             continue

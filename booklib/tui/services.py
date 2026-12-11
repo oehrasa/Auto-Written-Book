@@ -81,10 +81,12 @@ def default_services(role: str = "contributor") -> TuiServices:
     def list_queue():
         return queue.ImportQueue().items
 
-    def run_queue(ids=None, progress=None):
+    def run_queue(ids=None, progress=None, event=None, cancel_event=None):
         from .. import queue_runner
 
-        return queue_runner.run_pending(on_progress=progress, selected_ids=ids)
+        return queue_runner.run_pending(
+            on_progress=progress, selected_ids=ids, on_event=event, cancel_event=cancel_event,
+        )
 
     def retry_failed(ids=None):
         return queue.ImportQueue().retry_failed(ids)
@@ -101,15 +103,26 @@ def default_services(role: str = "contributor") -> TuiServices:
     def list_submissions():
         from .. import submit, submission_rules
 
+        def catalog_info(gid):
+            try:
+                import gutenberg_scraper as gs
+
+                info = gs.catalog_lookup_by_id(str(gid))
+            except Exception:
+                return ""
+            return (info or {}).get("title") or ""
+
         rows = []
         for directory in submit.find_submissions():
             try:
                 metadata, raw = submission_rules.load_submission(directory)
                 problems = submission_rules.validate_submission_dir(directory)
+                gid = str(metadata.get("source_id", "?"))
                 rows.append({
                     "path": str(directory),
-                    "gutenberg_id": str(metadata.get("source_id", "?")),
-                    "title": f"Gutenberg #{metadata.get('source_id', '?')}",
+                    "gutenberg_id": gid,
+                    "title": catalog_info(gid) or f"Gutenberg #{gid}",
+                    "author": metadata.get("author") or "",
                     "sha256": str(metadata.get("content_sha256", ""))[:12],
                     "bytes": len(raw),
                     "valid": not problems,
