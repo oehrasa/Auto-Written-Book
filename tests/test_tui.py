@@ -27,6 +27,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             "path": "/tmp/bundle-158", "gutenberg_id": "158", "sha256": "abc123",
             "valid": True, "problems": [],
         }]
+        self.dup_index = {"local": {"by_gid": {}, "by_rel": {}, "titles": []}, "origin": {"by_gid": {}, "by_rel": {}, "titles": []}, "origin_sha": "abc1234"}
         self.library = [{
             "path": "/library/Classics/Emma V1P.txt", "group": "Classics",
             "name": "Emma V1P.txt", "title": "Emma", "author": "Austen, Jane",
@@ -57,6 +58,8 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             publish_submissions=lambda paths: self.calls.append(("publish", [str(p) for p in paths])) or [Path("Emma V1P.txt")],
             commit_paths=lambda paths, message, push=False: self.calls.append(("commit", list(paths), push)) or {"committed": True, "pushed": True, "branch": "staging"},
             promote_staging=lambda: self.calls.append(("promote",)) or {"merged": "origin/staging -> main", "pushed": True},
+            duplicate_index=lambda: dict(self.dup_index),
+            fetch_origin=lambda: self.calls.append(("fetch-origin",)),
         )
 
     def _search(self, source, query, language=None):
@@ -109,7 +112,16 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.query_one("#source-table", DataTable).row_count, 2)
             self.assertEqual(app.query_one("#queue-table", DataTable).row_count, 1)
+            self.assertEqual(app.query_one("#library-table", DataTable).row_count, 0)
+            app.query_one(TabbedContent).active = "tab-submissions"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             self.assertEqual(app.query_one("#submission-table", DataTable).row_count, 1)
+            app.query_one(TabbedContent).active = "tab-library"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             self.assertEqual(app.query_one("#library-table", DataTable).row_count, 1)
             self.assertFalse(app.query_one("#maintainer-actions").display)
             self.assertIn("contributor", str(app.query_one("#dashboard", Static).render()))
@@ -220,6 +232,10 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
         app = BookApp(services=self.services, role="maintainer")
         async with app.run_test(size=(140, 50)) as pilot:
             await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-submissions"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             app._submission_selection.add("/tmp/bundle-158")
             app._update_publish_plan()
             await pilot.pause()
@@ -227,6 +243,54 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("158", plan)
             self.assertIn("Publish", plan)
             self.assertIn("index.json", plan)
+
+    async def test_add_books_marks_origin_duplicate_and_contributor_is_blocked(self):
+        self.dup_index = {
+            "origin_sha": "deadbee",
+            "local": {"by_gid": {}, "by_rel": {}, "titles": []},
+            "origin": {"by_gid": {"158": "Classics/Emma V1P.txt"}, "by_rel": {}, "titles": []},
+        }
+        app = BookApp(services=self.services)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-add"
+            await pilot.pause()
+            app.query_one("#source-kind", Select).value = "gutenberg"
+            await pilot.pause()
+            app.query_one("#query", Input).value = "emma"
+            await pilot.click("#search")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app._source_rows[0]["dup_status"], "on origin")
+            await pilot.click("#select-all")
+            await pilot.click("#add-selected")
+            await pilot.pause()
+            self.assertFalse([c for c in self.calls if c[0] == "prepare"])
+            self.assertIn("Already in the library", str(app.query_one("#source-status", Static).render()))
+
+    async def test_maintainer_duplicate_queue_requires_confirmation(self):
+        self.dup_index = {
+            "origin_sha": "deadbee",
+            "local": {"by_gid": {}, "by_rel": {}, "titles": []},
+            "origin": {"by_gid": {"158": "Classics/Emma V1P.txt"}, "by_rel": {}, "titles": []},
+        }
+        app = BookApp(services=self.services, role="maintainer")
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "tab-add"
+            await pilot.pause()
+            app.query_one("#source-kind", Select).value = "gutenberg"
+            await pilot.pause()
+            app.query_one("#query", Input).value = "emma"
+            await pilot.click("#search")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.click("#select-all")
+            await pilot.click("#add-selected")
+            await pilot.pause()
+            await pilot.click("#confirm-no")
+            await pilot.pause()
+            self.assertFalse([c for c in self.calls if c[0] == "enqueue-many"])
 
     async def test_contributor_cannot_publish(self):
         app = BookApp(services=self.services)

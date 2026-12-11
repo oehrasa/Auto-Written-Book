@@ -135,6 +135,12 @@ class BookApp(App):
         self._queue_cancel_event = None
         self._setting_role = False
         self._refresh_token = 0
+        self._refresh_tokens: dict[str, int] = {}
+        self._loaded_sections: set[str] = set()
+        self._dup_index: dict | None = None
+        self._suggest_cache: dict[tuple[str, str], str] = {}
+        self._group_cache: dict[str, str] = {}
+        self._widget_cache: dict[str, object] = {}
 
     # --- layout -------------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -264,14 +270,21 @@ class BookApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#source-table", DataTable).add_columns("", "Title / file", "Author / group", "Suggested base", "Status")
-        self.query_one("#queue-table", DataTable).add_columns("", "Status", "Kind / source", "Group / base", "Attempts", "Error")
-        self.query_one("#submission-table", DataTable).add_columns("", "Gutenberg", "Bundle folder", "SHA-256", "Valid", "Problems")
-        self.query_one("#library-table", DataTable).add_columns("", "Group", "File", "Title", "Author")
+        tables = {
+            "#source-table": (("", "Title / file", "Author / group", "Suggested base", "Status"), (4, 36, 22, 16, 14)),
+            "#queue-table": (("", "Status", "Kind / source", "Group / base", "Attempts", "Error"), (4, 12, 28, 22, 10, 24)),
+            "#submission-table": (("", "Gutenberg", "Bundle folder", "SHA-256", "Valid", "Problems"), (4, 10, 28, 14, 8, 28)),
+            "#library-table": (("", "Group", "File", "Title", "Author"), (4, 22, 30, 28, 20)),
+        }
+        for selector, (columns, widths) in tables.items():
+            table = self.query_one(selector, DataTable)
+            table.add_columns(*columns)
+            for column, width in zip(table.ordered_columns, widths):
+                column.width = width
         self._apply_role_visibility()
         self._apply_source_control_visibility()
         self.set_interval(0.5, self._tick_queue_clock)
-        self.refresh_all()
+        self.refresh_sections({"source", "queue", "repo"})
 
     # --- role handling ------------------------------------------------------
     def _apply_source_control_visibility(self) -> None:
@@ -291,7 +304,11 @@ class BookApp(App):
         summary.update(f"branch: {branch} • dirty files: {dirty} • mode: {self.role}")
 
     def _set_status(self, widget_id: str, text: str) -> None:
-        self.query_one(widget_id, Static).update(text)
+        widget = self._widget_cache.get(widget_id)
+        if widget is None:
+            widget = self.query_one(widget_id, Static)
+            self._widget_cache[widget_id] = widget
+        widget.update(text)
 
     def _set_status_next_refresh(self, widget_id: str, text: str) -> None:
         """Status that survives the asynchronous refresh triggered alongside it."""
@@ -313,22 +330,49 @@ class BookApp(App):
         return fn
 
     # --- suggestions ---------------------------------------------------------
-    @staticmethod
-    def _suggest(title: str, author: str = "") -> str:
-        from ..naming import suggest_base_name
+    def _suggest(self, title: str, author: str = "") -> str:
+        key = (title, author)
+        if key not in self._suggest_cache:
+            from ..naming import suggest_base_name
 
-        return suggest_base_name(title, author)
+            self._suggest_cache[key] = suggest_base_name(title, author)
+        return self._suggest_cache[key]
 
-    @staticmethod
-    def _group(title: str) -> str:
-        from ..text_clean import derive_group_name
+    def _group(self, title: str) -> str:
+        if title not in self._group_cache:
+            from ..text_clean import derive_group_name
 
-        return derive_group_name(title)
+            self._group_cache[title] = derive_group_name(title)
+        return self._group_cache[title]
 
     # --- refreshing snapshots -------------------------------------------------
-    def refresh_all(self) -> None:
+    _PANE_SECTIONS = {
+        "tab-add": "source",
+        "tab-queue": "queue",
+        "tab-submissions": "submissions",
+        "tab-library": "library",
+        "tab-home": "repo",
+    }
+
+    def refresh_all(self, force: bool = False) -> None:
+        sections = {"source", "queue", "repo"} | (self._loaded_sections & {"submissions", "library"})
+        self.refresh_sections(sections, force=force)
+
+    def refresh_sections(self, sections: set[str], force: bool = False) -> None:
+        tokens: dict[str, int] = {}
+        for section in sections:
+            self._refresh_tokens[section] = self._refresh_tokens.get(section, 0) + 1
+            tokens[section] = self._refresh_tokens[section]
         self._refresh_token += 1
-        self.refresh_worker(self._refresh_token)
+        self.refresh_worker(tokens, set(sections), force)
+
+    def ensure_pane_loaded(self, pane_id: str) -> None:
+        section = self._PANE_SECTIONS.get(pane_id)
+        if section and section not in self._loaded_sections:
+            needed = {section}
+            if section == "source":
+                needed.add("queue")
+            self.refresh_sections(needed)
 
     def _safe(self, func, default):
         try:
@@ -336,41 +380,94 @@ class BookApp(App):
         except Exception:
             return default
 
-    @work(thread=True, exclusive=True, group="refresh")
-    def refresh_worker(self, token: int) -> None:
-        snapshot = {
-            "pdfs": self._safe(self.services.list_pdfs, []),
-            "files": self._safe(getattr(self.services, "list_import_files", None), []),
-            "queue": self._safe(self.services.list_queue, []),
-            "submissions": self._safe(getattr(self.services, "list_submissions", None), []),
-            "library": self._safe(lambda: self._call_library(""), []),
-            "repo": self._safe(getattr(self.services, "repo_status", None), {}),
-        }
-        self.call_from_thread(self._populate_snapshot, token, snapshot)
+    def refresh_worker(self, tokens: dict[str, int], sections: set[str], force: bool = False):
+        def job() -> None:
+            snapshot: dict = {"_sections": set(sections), "_tokens": dict(tokens)}
+            if "source" in sections or "queue" in sections:
+                snapshot["queue"] = self._safe(self.services.list_queue, [])
+            if "source" in sections:
+                snapshot["pdfs"] = self._safe(self.services.list_pdfs, [])
+                snapshot["files"] = self._safe(getattr(self.services, "list_import_files", None), [])
+                dup_fn = getattr(self.services, "duplicate_index", None)
+                if force:
+                    fetch_fn = getattr(self.services, "fetch_origin", None)
+                    if fetch_fn:
+                        self._safe(fetch_fn, None)
+                if force or self._dup_index is None:
+                    snapshot["duplicates"] = self._safe(dup_fn, {}) if dup_fn else {}
+                else:
+                    snapshot["duplicates"] = self._dup_index
+            if "submissions" in sections:
+                snapshot["submissions"] = self._safe(getattr(self.services, "list_submissions", None), [])
+            if "library" in sections:
+                snapshot["library"] = self._safe(lambda: self._call_library(""), [])
+            if "repo" in sections:
+                snapshot["repo"] = self._safe(getattr(self.services, "repo_status", None), {})
+            self.call_from_thread(self._populate_snapshot, tokens, snapshot)
+
+        return self.run_worker(job, thread=True, exclusive=False, group="refresh", name="refresh")
 
     def _call_library(self, query: str):
         fn = getattr(self.services, "list_library", None)
         return fn(query) if fn else []
 
-    def _populate_snapshot(self, token: int, snapshot: dict) -> None:
-        if token != self._refresh_token:
+    def _populate_snapshot(self, tokens: dict, snapshot: dict) -> None:
+        sections = {
+            section for section, token in (tokens or {}).items()
+            if self._refresh_tokens.get(section) == token
+        }
+        if not sections:
             return
-        self._pdfs = list(snapshot.get("pdfs") or [])
-        self._files = list(snapshot.get("files") or [])
-        self._queue_items = list(snapshot.get("queue") or [])
-        self._submission_rows = list(snapshot.get("submissions") or [])
-        self._library_rows = list(snapshot.get("library") or [])
-        self._repo_status = snapshot.get("repo") or {}
-        if not self._pending_commit_paths:
-            self._pending_commit_paths = self._derive_pending_commit_paths()
+        snapshot = dict(snapshot)
+        for key in list(snapshot):
+            section = {"pdfs": "source", "files": "source", "duplicates": "source",
+                       "queue": "queue", "submissions": "submissions",
+                       "library": "library", "repo": "repo"}.get(key)
+            if section and section not in sections:
+                snapshot.pop(key, None)
+        if "queue" in snapshot:
+            self._queue_items = list(snapshot.get("queue") or [])
+            self._loaded_sections.add("queue")
+            self._populate_queue_table()
+        if "source" in sections:
+            self._pdfs = list(snapshot.get("pdfs") or [])
+            self._files = list(snapshot.get("files") or [])
+            if snapshot.get("duplicates") is not None:
+                self._dup_index = snapshot.get("duplicates") or {}
+            self._loaded_sections.add("source")
+            self._rebuild_source_rows()
+        if "submissions" in snapshot:
+            self._submission_rows = list(snapshot.get("submissions") or [])
+            self._loaded_sections.add("submissions")
+            self._populate_submission_table()
+        if "library" in snapshot:
+            self._library_rows = list(snapshot.get("library") or [])
+            self._loaded_sections.add("library")
+            self._populate_library_table()
+        if "repo" in snapshot:
+            self._repo_status = snapshot.get("repo") or {}
+            self._loaded_sections.add("repo")
+            if not self._pending_commit_paths:
+                self._pending_commit_paths = self._derive_pending_commit_paths()
 
-        self._rebuild_source_rows()
-        self._populate_queue_table()
-        self._populate_submission_table()
-        self._populate_library_table()
         self._apply_role_visibility()
+        try:
+            active_pane = str(self.query_one(TabbedContent).active or "")
+        except Exception:
+            active_pane = ""
+        focused = self.focused
+        focused_pane = None
+        node = focused
+        while node is not None:
+            if isinstance(node, TabPane):
+                focused_pane = node.id
+                break
+            node = node.parent
+        if active_pane and focused_pane != active_pane:
+            self._focus_pane_table(active_pane)
         self._update_dashboard()
         self._update_inspector()
+        self._update_publish_plan()
         for widget_id, text in self._status_overrides.items():
             self._set_status(widget_id, text)
         self._status_overrides.clear()
@@ -394,8 +491,10 @@ class BookApp(App):
         self.query_one("#dashboard", Static).update(
             f"Role: {self.role} (UI only — git/GitHub permissions still apply)\n"
             f"Branch: {self._repo_status.get('branch', '?')} • dirty files: {dirty}\n"
-            f"Queue: {counts or 'empty'} • submissions: {len(self._submission_rows)} "
-            f"({valid_submissions} valid) • library books: {len(self._library_rows)}\n"
+            f"Queue: {counts or 'empty'} • submissions: "
+            f"{len(self._submission_rows) if 'submissions' in self._loaded_sections else 'not loaded'} "
+            f"({valid_submissions} valid) • library books: "
+            f"{len(self._library_rows) if 'library' in self._loaded_sections else 'not loaded'}\n"
             f"Next: {next_step}"
         )
 
@@ -410,6 +509,66 @@ class BookApp(App):
             for item in self._queue_items
             if item.get("status") in ("pending", "running")
         }
+
+    @staticmethod
+    def _norm_rel(value) -> str:
+        import re as _re
+
+        return _re.sub(r"\s+", " ", str(value or "").lower().replace("_", " ").replace("-", " ")).strip()
+
+    @staticmethod
+    def _norm_title(value) -> str:
+        import re as _re
+
+        text = _re.sub(r"\.(pdf|txt|epub|md|markdown)$", "", str(value or "").lower())
+        text = _re.sub(r"\s+v\d+p\s*$", "", text)
+        text = _re.sub(r"[^a-z0-9 ]+", " ", text.replace("_", " ").replace("-", " "))
+        return _re.sub(r"\s+", " ", text).strip()
+
+    def _dup_match_in(self, section: dict | None, gid: str, title: str, group: str, base: str) -> str | None:
+        if not section:
+            return None
+        by_gid = section.get("by_gid") or {}
+        if gid and gid in by_gid:
+            return str(by_gid[gid])
+        by_rel = section.get("by_rel") or {}
+        candidate = self._norm_rel(f"{group}/{base} V1P.txt")
+        if candidate in by_rel:
+            return str(by_rel[candidate])
+        prefix = self._norm_rel(f"{group}/{base} ") + " "
+        for rel_key, rel in by_rel.items():
+            if rel_key.startswith(prefix) and rel_key.endswith("p.txt"):
+                return str(rel)
+        needle = self._norm_title(title)
+        if needle:
+            for norm_title, _display, rel in section.get("titles") or []:
+                if self._norm_title(norm_title) == needle:
+                    return str(rel)
+            from difflib import SequenceMatcher
+
+            best_rel, best_score = None, 0.0
+            for norm_title, _display, rel in section.get("titles") or []:
+                score = SequenceMatcher(None, needle, self._norm_title(norm_title)).ratio()
+                if score > best_score:
+                    best_rel, best_score = str(rel), score
+            if best_score >= 0.92:
+                return best_rel
+        return None
+
+    def _duplicate_for_row(self, row: dict) -> tuple[str, str]:
+        index = self._dup_index or {}
+        gid = str(row.get("source")) if row.get("kind") == "gutenberg" else ""
+        title = row.get("title", "")
+        group, base = row.get("group", ""), row.get("base", "")
+        for label, key in (("on origin", "origin"), ("local only", "local")):
+            match = self._dup_match_in(index.get(key), gid, title, group, base)
+            if match:
+                return label, match
+        if (row.get("kind"), str(row.get("source"))) in self._queued_sources():
+            return "queued", ""
+        if row.get("status") == "already saved":
+            return "already saved", ""
+        return {"pdf": "PDF", "file": "import file"}.get(str(row.get("kind")), "Gutenberg"), ""
 
     def _sync_table(self, table: DataTable, entries: list[tuple[str, tuple]]) -> None:
         """Sync rows by stable key without resetting cursor/scroll unnecessarily.
@@ -479,6 +638,12 @@ class BookApp(App):
                     "group": self._group(title), "base": self._suggest(title, author),
                     "status": status,
                 })
+
+        for row in rows:
+            dup_status, dup_detail = self._duplicate_for_row(row)
+            row["status"] = dup_status
+            row["dup_status"] = dup_status
+            row["dup_detail"] = dup_detail
 
         self._source_rows = rows
         valid_keys = {row["key"] for row in rows}
@@ -608,9 +773,10 @@ class BookApp(App):
         self._clear_current_selection()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
-        tables = list(event.pane.query(DataTable))
-        if tables:
-            tables[0].focus()
+        pane_id = str(event.pane.id or "")
+        self.ensure_pane_loaded(pane_id)
+        self._focus_pane_table(pane_id)
+        self.call_later(self._focus_pane_table, pane_id)
 
     def _update_inspector(self) -> None:
         row = self._current_source_row()
@@ -625,7 +791,8 @@ class BookApp(App):
             f"Suggested group: {row['group']}\n"
             f"Suggested base: {row['base']}\n"
             f"Status: {row['status']}\n"
-            f"Selected: {selected} item(s)\n\n"
+            + (f"Duplicate: {row.get('dup_detail')}\n" if row.get("dup_detail") else "")
+            + f"Selected: {selected} item(s)\n\n"
             "Contributor: Gutenberg selections become raw PR submissions.\n"
             "Maintainer: selections are queued for local processing."
         )
@@ -826,7 +993,7 @@ class BookApp(App):
             if self._source_kind == "gutenberg":
                 self._start_search()
             else:
-                self.refresh_all()
+                self.refresh_all(force=True)
         elif button == "search":
             self._start_search()
         elif button == "select-all":
@@ -877,6 +1044,17 @@ class BookApp(App):
             self.renumber_selected_group()
         elif button == "delete-books":
             self.delete_selected_books()
+
+    def _focus_pane_table(self, pane_id: str) -> None:
+        selectors = {
+            "tab-add": "#source-table",
+            "tab-queue": "#queue-table",
+            "tab-submissions": "#submission-table",
+            "tab-library": "#library-table",
+        }
+        selector = selectors.get(pane_id)
+        if selector:
+            self.focus_table(selector)
 
     def focus_table(self, selector: str) -> None:
         try:
@@ -945,6 +1123,14 @@ class BookApp(App):
             if bulk_base and len(gutenberg) > 1:
                 self._set_status("#source-status", "A single base override only applies to one selection.")
                 return
+            duplicates = [r for r in gutenberg if r.get("dup_status") in ("on origin", "local only")]
+            if duplicates:
+                first = duplicates[0]
+                self._set_status(
+                    "#source-status",
+                    f"Already in the library ({first.get('dup_status')}): {first.get('dup_detail') or first.get('title')}",
+                )
+                return
             if bulk_group or bulk_base:
                 self._set_status(
                     "#source-status",
@@ -964,13 +1150,32 @@ class BookApp(App):
                 "group": bulk_group or row["group"],
                 "base": bulk_base if (bulk_base and len(rows) == 1) else row["base"],
             })
-        enqueue_many = getattr(self.services, "enqueue_many", None)
-        if enqueue_many:
-            added = enqueue_many(entries)
-        else:
-            added = [self.services.enqueue(e["kind"], e["source"], e["group"], e["base"]) for e in entries]
-        self._set_status("#source-status", f"Queued {len(added)} item(s). Processing is local only.")
-        self.refresh_all()
+        def _enqueue_now() -> None:
+            enqueue_many = getattr(self.services, "enqueue_many", None)
+            if enqueue_many:
+                added = enqueue_many(entries)
+            else:
+                added = [self.services.enqueue(e["kind"], e["source"], e["group"], e["base"]) for e in entries]
+            self._set_status("#source-status", f"Queued {len(added)} item(s). Processing is local only.")
+            self.refresh_all()
+
+        duplicates = [r for r in rows if r.get("dup_status") in ("on origin", "local only")]
+        if duplicates:
+            detail = "\n".join(f"  {r.get('dup_status')}: {r.get('dup_detail') or r.get('title')}" for r in duplicates[:8])
+
+            def _after(confirmed: bool) -> None:
+                if confirmed:
+                    _enqueue_now()
+                else:
+                    self._set_status("#source-status", "Queue cancelled — duplicate(s) selected.")
+
+            self.confirm_action(
+                f"{len(duplicates)} selected book(s) already exist in the library:\n{detail}\n\nQueue anyway?",
+                "Queue anyway",
+                _after,
+            )
+            return
+        _enqueue_now()
 
     def prepare_from_input(self) -> None:
         raw = self.query_one("#submission-ids", Input).value.strip()

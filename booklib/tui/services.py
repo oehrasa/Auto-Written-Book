@@ -37,6 +37,8 @@ class TuiServices:
     renumber_group: Callable[[str], int] | None = None
     health_check: Callable[[], list[str]] | None = None
     cache_stats: Callable[[], str] | None = None
+    duplicate_index: Callable[[], dict] | None = None
+    fetch_origin: Callable[[], None] | None = None
 
     # Maintainer-only (present only when built for maintainer role).
     publish_submissions: Callable[[list], list[Path]] | None = None
@@ -203,6 +205,73 @@ def default_services(role: str = "contributor") -> TuiServices:
         stats = raw.stats()
         return f"Raw download cache: {stats['count']} book(s), {stats['bytes'] / 1024 ** 2:.1f} MB"
 
+    def _norm(value) -> str:
+        import re as _re
+
+        return _re.sub(r"\s+", " ", str(value or "").lower().replace("_", " ").replace("-", " ")).strip()
+
+    def _index_from_books(books) -> dict:
+        by_gid, by_rel, titles = {}, {}, []
+        for book in books:
+            rel = book.get("file") or book.get("path") or ""
+            gid = str(book.get("gutenberg_id") or "")
+            if gid:
+                by_gid[gid] = rel
+            if rel:
+                by_rel[_norm(rel)] = rel
+            title = book.get("book_title") or book.get("title") or Path(rel).stem
+            titles.append((_norm(title), str(title), rel))
+        return {"by_gid": by_gid, "by_rel": by_rel, "titles": titles}
+
+    def duplicate_index():
+        import json as _json
+        import subprocess as _subprocess
+        import time as _time
+
+        local_books = [
+            {
+                "file": f"{book.group}/{book.path.name}",
+                "title": book.title,
+                "gutenberg_id": str(book.meta.get("gutenberg_id") or ""),
+            }
+            for book in library.list_books()
+        ]
+
+        origin_books = []
+        origin_sha = ""
+        try:
+            show = _subprocess.run(
+                ["git", "-C", str(config.DATA_REPO_DIR), "show", "origin/main:index.json"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if show.returncode == 0:
+                origin_books = _json.loads(show.stdout).get("books", [])
+            rev = _subprocess.run(
+                ["git", "-C", str(config.DATA_REPO_DIR), "rev-parse", "--short", "origin/main"],
+                capture_output=True, text=True, timeout=30,
+            )
+            origin_sha = rev.stdout.strip() if rev.returncode == 0 else ""
+        except Exception:
+            pass
+
+        return {
+            "checked_at": _time.time(),
+            "origin_sha": origin_sha,
+            "local": _index_from_books(local_books),
+            "origin": _index_from_books(origin_books),
+        }
+
+    def fetch_origin():
+        import subprocess as _subprocess
+
+        try:
+            _subprocess.run(
+                ["git", "-C", str(config.DATA_REPO_DIR), "fetch", "origin", "main"],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+        except Exception:
+            pass
+
     services = TuiServices(
         list_pdfs=list_pdfs,
         search_books=search_books,
@@ -226,6 +295,8 @@ def default_services(role: str = "contributor") -> TuiServices:
         renumber_group=renumber_group,
         health_check=health_check,
         cache_stats=cache_stats,
+        duplicate_index=duplicate_index,
+        fetch_origin=fetch_origin,
     )
 
     if role == "maintainer":
