@@ -874,6 +874,8 @@ class BookApp(App):
                 continue
             if path == "index.json" or path.startswith("submissions/"):
                 paths.append(path)
+            elif path.endswith("/") and path.split("/", 1)[0] not in {".github", "tools"}:
+                paths.append(path)  # untracked book folder (git collapses it to a directory)
             elif path.endswith((".txt", ".meta.json")) and "/" in path:
                 top = path.split("/", 1)[0]
                 if top not in {".github", "tools"}:

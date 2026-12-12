@@ -432,6 +432,14 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIn(("restore-git",), self.calls)
 
+    def test_derive_pending_paths_includes_untracked_book_folders(self):
+        app = BookApp(services=self.services, role="maintainer")
+        app._repo_status = {"changed": [" M index.json", "?? The spoiled Buddha/", "?? .github/evil.txt", "?? tools/x.py"]}
+        derived = app._derive_pending_commit_paths()
+        self.assertIn("index.json", derived)
+        self.assertIn("The spoiled Buddha/", derived)
+        self.assertFalse(any(".github" in path or "tools" in path for path in derived))
+
     async def test_health_and_cache_tools(self):
         app = BookApp(services=self.services)
         async with app.run_test(size=(140, 50)) as pilot:
