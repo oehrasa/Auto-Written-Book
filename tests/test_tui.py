@@ -108,6 +108,13 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append(("rebuild",))
         return 3
 
+    async def _wait_for(self, app, pilot, predicate, attempts=60) -> None:
+        for _ in range(attempts):
+            if predicate():
+                return
+            await pilot.pause()
+        await pilot.pause()
+
     async def _wait_and_click(self, app, pilot, selector: str) -> None:
         """Click a modal button once it actually exists/is laid out (slow Windows CI)."""
         for _ in range(60):
@@ -275,7 +282,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             app.query_one("#query", Input).value = "emma"
             await pilot.click("#search")
             await app.workers.wait_for_complete()
-            await pilot.pause()
+            await self._wait_for(app, pilot, lambda: bool(app._source_rows))
             self.assertEqual(app._source_rows[0]["dup_status"], "on origin")
             await pilot.click("#select-all")
             await pilot.click("#add-selected")
@@ -299,7 +306,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             app.query_one("#query", Input).value = "emma"
             await pilot.click("#search")
             await app.workers.wait_for_complete()
-            await pilot.pause()
+            await self._wait_for(app, pilot, lambda: bool(app._source_rows))
             await pilot.click("#select-all")
             await pilot.click("#add-selected")
             await pilot.pause()
