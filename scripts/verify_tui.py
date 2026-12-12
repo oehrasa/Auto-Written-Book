@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import re
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -129,6 +130,88 @@ async def verify_case(size: tuple[int, int], role: str, out_dir: Path | None) ->
     return [f"[{role} {width}x{height}] {issue}" for issue in issues]
 
 
+
+async def _until(predicate, pilot, timeout_s: float = 3.0) -> bool:
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        if predicate():
+            return True
+        await pilot.pause(0.01)
+    return predicate()
+
+
+async def profile_case(size: tuple[int, int], role: str, use_real: bool = False) -> dict[str, float]:
+    """Measure interaction hot paths. Pilot timings include harness sync, so
+    treat them as comparative (before/after), not absolute terminal latency."""
+    if use_real:
+        from booklib.tui.services import default_services
+
+        services = default_services(role)
+    else:
+        services = fake_services()
+    timings: dict[str, float] = {}
+    app = BookApp(services=services, role=role)
+    started = time.perf_counter()
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.01)
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.01)
+        timings["ready_ms"] = (time.perf_counter() - started) * 1000
+
+        tabs = app.query_one(TabbedContent)
+        for pane_id in PANES:
+            t0 = time.perf_counter()
+            tabs.active = pane_id
+            await _until(lambda: app.focused is not None and getattr(app.focused, "id", None) in {
+                "source-table", "queue-table", "submission-table", "library-table",
+            } or pane_id == "tab-home", pilot)
+            timings[f"activate_{pane_id}_ms"] = (time.perf_counter() - t0) * 1000
+
+        tabs.active = "tab-add"
+        await pilot.pause(0.01)
+        table = app.query_one("#source-table", DataTable)
+        table.focus()
+        await pilot.pause(0.01)
+
+        t0 = time.perf_counter()
+        await pilot.press("down")
+        timings["cursor_down_press_ms"] = (time.perf_counter() - t0) * 1000
+
+        before = len(app._selection)
+        t0 = time.perf_counter()
+        await pilot.press("space")
+        await _until(lambda: len(app._selection) != before, pilot)
+        timings["toggle_space_ms"] = (time.perf_counter() - t0) * 1000
+
+        before = len(app._selection)
+        button = app.query_one("#select-all", Button)
+        t0 = time.perf_counter()
+        button.press()
+        await _until(lambda: len(app._selection) == len(app._source_rows), pilot)
+        timings["select_all_press_ms"] = (time.perf_counter() - t0) * 1000
+        timings["select_all_changed"] = float(len(app._selection) != before)
+
+        app._selection.clear()
+        t0 = time.perf_counter()
+        await pilot.click("#select-all")
+        await _until(lambda: len(app._selection) == len(app._source_rows), pilot)
+        timings["select_all_click_ms"] = (time.perf_counter() - t0) * 1000
+
+        # Checkbox must remain in the first column after selection/focus.
+        try:
+            first_cell = str(table.get_row(app._source_rows[0]["key"])[0]) if app._source_rows else ""
+        except Exception:
+            first_cell = ""
+        timings["checkbox_visible_ms"] = 1.0 if first_cell == "[x]" else 0.0
+
+        t0 = time.perf_counter()
+        app.refresh_all()
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.01)
+        timings["refresh_all_ms"] = (time.perf_counter() - t0) * 1000
+    return timings
+
+
 async def run_all(sizes, roles, out_dir) -> list[str]:
     issues: list[str] = []
     for role in roles:
@@ -155,9 +238,22 @@ def main(argv=None) -> int:
     parser.add_argument("--sizes", type=parse_sizes, default=[(80, 24), (100, 30), (140, 50)])
     parser.add_argument("--roles", default="contributor,maintainer")
     parser.add_argument("--out", help="directory for screenshot SVGs")
+    parser.add_argument("--profile", action="store_true", help="also print interaction timings")
+    parser.add_argument("--profile-only", action="store_true", help="only run profiling (skip layout checks)")
+    parser.add_argument("--real", action="store_true", help="profile with real services (read-only snapshots)")
     args = parser.parse_args(argv)
 
     roles = [role.strip() for role in args.roles.split(",") if role.strip()]
+    if args.profile or args.profile_only:
+        async def _run_profile():
+            for role in roles:
+                for size in args.sizes:
+                    timings = await profile_case(size, role, use_real=args.real)
+                    rendered = " ".join(f"{k}={v:.0f}ms" if k.endswith("_ms") else f"{k}={v:.0f}" for k, v in timings.items())
+                    print(f"PROFILE role={role} size={size[0]}x{size[1]} {rendered}")
+        asyncio.run(_run_profile())
+        if args.profile_only:
+            return 0
     issues = asyncio.run(run_all(args.sizes, roles, Path(args.out) if args.out else None))
     print(f"\n{len(issues)} issue(s)")
     for issue in issues:

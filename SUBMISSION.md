@@ -53,6 +53,17 @@ Suggested maintainer sequence for a submission:
 #             → Rebuild index → Commit staging → Promote staging → main
 ```
 
+Add your own book as maintainer (TUI):
+
+1. Launch `awb tui --role maintainer` from a checkout whose Ashurbanipal clone is on `staging`.
+2. **Add books**: pick PDF folder, Gutenberg or Import file. Click the table (or `Tab` to it), press `Space` to toggle rows, or **Select all** for every filtered row — the checkbox column stays pinned. Check the inspector for the suggested group/base and duplicate status (`on origin` / `local only`).
+3. Click **Queue selected**. Duplicates ask for confirmation first.
+4. **Processing**: select queued rows (`Space`), click **Process locally**, and watch the stage/progress/heartbeat. This only writes local `.txt` + sidecar files.
+5. **Submissions**: click **Rebuild index**, review the publish plan and dirty paths, then **Commit staging**.
+6. Click **Promote to main** and confirm. Pages redeploys from `main`.
+
+Equivalent CLI for steps 3–6 is `awb queue …`, `awb library rebuild-index`, `awb publish … --commit --push` (submissions) and `awb promote --yes`.
+
 Equivalent CLI:
 
 ```bash

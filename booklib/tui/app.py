@@ -133,6 +133,7 @@ class BookApp(App):
         self._queue_completed: set[str] = set()
         self._queue_last_stage: str = ""
         self._queue_cancel_event = None
+        self._queue_timer = None
         self._setting_role = False
         self._refresh_token = 0
         self._refresh_tokens: dict[str, int] = {}
@@ -283,9 +284,9 @@ class BookApp(App):
             table.add_columns(*columns)
             for column, width in zip(table.ordered_columns, widths):
                 column.width = width
+            table.fixed_columns = 1
         self._apply_role_visibility()
         self._apply_source_control_visibility()
-        self.set_interval(0.5, self._tick_queue_clock)
         self.refresh_sections({"source", "queue", "repo"})
 
     # --- role handling ------------------------------------------------------
@@ -457,7 +458,10 @@ class BookApp(App):
             active_pane = str(self.query_one(TabbedContent).active or "")
         except Exception:
             active_pane = ""
-        focused = self.focused
+        try:
+            focused = self.focused
+        except Exception:
+            focused = None
         focused_pane = None
         node = focused
         while node is not None:
@@ -777,12 +781,15 @@ class BookApp(App):
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         pane_id = str(event.pane.id or "")
         self.ensure_pane_loaded(pane_id)
-        self._focus_pane_table(pane_id)
-        self.call_later(self._focus_pane_table, pane_id)
+        if not self._focus_pane_table(pane_id):
+            self.call_later(self._focus_pane_table, pane_id)
 
     def _update_inspector(self) -> None:
         row = self._current_source_row()
-        inspector = self.query_one("#inspector", Static)
+        inspector = self._widget_cache.get("#inspector")
+        if inspector is None:
+            inspector = self.query_one("#inspector", Static)
+            self._widget_cache["#inspector"] = inspector
         if row is None:
             inspector.update("No row selected.")
             return
@@ -999,7 +1006,6 @@ class BookApp(App):
         elif button == "search":
             self._start_search()
         elif button == "select-all":
-            self.focus_table("#source-table")
             self._selection = {row["key"] for row in self._source_rows}
             self._refresh_table_checks("#source-table", self._selection)
             self._update_action_labels()
@@ -1051,7 +1057,7 @@ class BookApp(App):
         elif button == "restore-git":
             self.restore_git_clicked()
 
-    def _focus_pane_table(self, pane_id: str) -> None:
+    def _focus_pane_table(self, pane_id: str) -> bool:
         selectors = {
             "tab-add": "#source-table",
             "tab-queue": "#queue-table",
@@ -1059,8 +1065,13 @@ class BookApp(App):
             "tab-library": "#library-table",
         }
         selector = selectors.get(pane_id)
-        if selector:
+        if not selector:
+            return False
+        try:
             self.focus_table(selector)
+            return getattr(self.focused, "id", None) == selector[1:]
+        except Exception:
+            return False
 
     def focus_table(self, selector: str) -> None:
         try:
@@ -1235,6 +1246,8 @@ class BookApp(App):
         self._queue_started_at = time.monotonic()
         self._queue_last_event_at = self._queue_started_at
         self._queue_cancel_event = threading.Event()
+        if self._queue_timer is None:
+            self._queue_timer = self.set_interval(0.5, self._tick_queue_clock)
         progress = self.query_one("#queue-progress", ProgressBar)
         progress.total = self._queue_total
         progress.progress = 0
@@ -1329,6 +1342,9 @@ class BookApp(App):
         self._set_status("#queue-status", f"Last: {item.get('id')} {'failed' if error else 'done'}")
 
     def _after_queue(self, results: list, error: str | None) -> None:
+        if self._queue_timer is not None:
+            self._queue_timer.stop()
+            self._queue_timer = None
         self._queue_started_at = None
         self._queue_cancel_event = None
         if error:
@@ -1469,9 +1485,25 @@ class BookApp(App):
         self.refresh_all()
 
     def rebuild_index(self) -> None:
-        count = self.services.rebuild_index()
-        message = f"Wrote {count} book(s) to index.json (local only — not committed)."
-        self._set_status("#submission-status", message)
+        self._set_status("#submission-status", "Rebuilding index…")
+        self._set_status("#library-status", "Rebuilding index…")
+        self.rebuild_worker()
+
+    @work(thread=True, exclusive=True, group="index")
+    def rebuild_worker(self) -> None:
+        try:
+            count = self.services.rebuild_index()
+            error = None
+        except Exception as e:
+            count, error = 0, str(e)
+        self.call_from_thread(self._after_rebuild, count, error)
+
+    def _after_rebuild(self, count: int, error: str | None) -> None:
+        if error:
+            message = f"Rebuild index failed: {error}"
+        else:
+            message = f"Wrote {count} book(s) to index.json (local only — not committed)."
+        self._set_status_next_refresh("#submission-status", message)
         self._set_status("#library-status", message)
         self.refresh_all()
 
@@ -1594,16 +1626,32 @@ class BookApp(App):
         def _after(confirmed: bool) -> None:
             if not confirmed:
                 return
-            count = fn([Path(p) for p in paths])
-            self._library_selection.clear()
-            self._set_status_next_refresh("#library-status", f"Deleted {count} book(s) (backed up first).")
-            self.refresh_all()
+            self._set_status("#library-status", "Deleting selected books (backing up first)…")
+            self.delete_worker(paths)
 
         self.confirm_action(
             f"Delete {len(paths)} selected book(s)? Backups are written first, then the index is rebuilt.",
             "Delete books",
             _after,
         )
+
+    @work(thread=True, exclusive=True, group="library-delete")
+    def delete_worker(self, paths: list[str]) -> None:
+        fn = getattr(self.services, "delete_books")
+        try:
+            count = fn([Path(p) for p in paths])
+            error = None
+        except Exception as e:
+            count, error = 0, str(e)
+        self.call_from_thread(self._after_delete, count, error)
+
+    def _after_delete(self, count: int, error: str | None) -> None:
+        if error:
+            self._set_status("#library-status", f"Delete failed: {error}")
+            return
+        self._library_selection.clear()
+        self._set_status_next_refresh("#library-status", f"Deleted {count} book(s) (backed up first).")
+        self.refresh_all()
 
     def rename_selected_group(self) -> None:
         if self.role != ROLE_MAINTAINER:
@@ -1640,16 +1688,16 @@ class BookApp(App):
         try:
             restored = fn()
             count = len(restored)
+            rebuilt = self.services.rebuild_index()
             error = None
         except Exception as e:
-            count, error = 0, str(e)
-        self.call_from_thread(self._after_restore_backups, count, error)
+            count, rebuilt, error = 0, 0, str(e)
+        self.call_from_thread(self._after_restore_backups, count, rebuilt, error)
 
-    def _after_restore_backups(self, count: int, error: str | None) -> None:
+    def _after_restore_backups(self, count: int, rebuilt: int, error: str | None) -> None:
         if error:
             self._set_status("#library-status", f"Restore from backups failed: {error}")
             return
-        rebuilt = self.services.rebuild_index()
         self._set_status_next_refresh(
             "#library-status",
             f"Restored {count} missing file(s) from backups; index rebuilt ({rebuilt} books).",
@@ -1680,16 +1728,16 @@ class BookApp(App):
         fn = getattr(self.services, "restore_from_git")
         try:
             result = fn()
+            rebuilt = self.services.rebuild_index()
             error = None
         except Exception as e:
-            result, error = {}, str(e)
-        self.call_from_thread(self._after_restore_git, result, error)
+            result, rebuilt, error = {}, 0, str(e)
+        self.call_from_thread(self._after_restore_git, result, rebuilt, error)
 
-    def _after_restore_git(self, result: dict, error: str | None) -> None:
+    def _after_restore_git(self, result: dict, rebuilt: int, error: str | None) -> None:
         if error:
             self._set_status("#library-status", f"Restore tracked failed: {error}")
             return
-        rebuilt = self.services.rebuild_index()
         before = (result.get("before") or {}).get("count", "?")
         self._set_status_next_refresh(
             "#library-status",
